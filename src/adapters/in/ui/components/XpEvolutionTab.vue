@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
-import { formatCentsToBrl } from '@/shared/utils/currency';
+import {
+  formatCentsToBrl,
+  parseBrlToCents,
+  sanitizeCurrencyInput,
+  normalizeCurrencyOnBlur,
+} from '@/shared/utils/currency';
 import {
   BenchmarkType,
   BENCHMARK_LIST,
@@ -11,10 +16,16 @@ import {
   deriveUserWealthHistory,
   sliceWealthHistory,
   getCareerMilestoneForMonth,
+  computeAutoMonthlyClosing,
+  type WealthHistoryEntry,
 } from '@/shared/constants/wealth-history';
 import { Asset } from '@/core/domain/asset.entity';
+import type { Transaction } from '@/core/domain/transaction.entity';
 import type { MonthlySnapshot } from '@/core/domain/snapshot.entity';
 import type { CareerRecord } from '@/core/domain/career.entity';
+import { db } from '@/adapters/out/storage/dexie-db';
+import { cloudSyncService } from '@/adapters/out/storage/cloud-sync.service';
+import AppIcon from '@/shared/components/icons/AppIcon.vue';
 
 export type EvolutionPeriodOption =
   | '2026'
@@ -33,20 +44,49 @@ export interface XpEvolutionTabProps {
   assets: Asset[];
   isPrivacyActive: boolean;
   totalInvestedInCents?: number;
+  transactions?: Transaction[];
   snapshots?: MonthlySnapshot[];
   careerRecords?: CareerRecord[];
 }
 
 const props = withDefaults(defineProps<XpEvolutionTabProps>(), {
   totalInvestedInCents: 2252959, // R$ 22.529,59 padrão XP do print
+  transactions: undefined,
   snapshots: undefined,
   careerRecords: undefined,
 });
 
-const userWealth = computed(() => deriveUserWealthHistory(props.snapshots, props.careerRecords));
+// Overrides locais otimistas para refletir edições imediatamente na UI mesmo antes do refresh do pai
+const localSnapshotOverrides = ref<Record<string, MonthlySnapshot>>({});
+
+const effectiveSnapshots = computed<MonthlySnapshot[] | undefined>(() => {
+  const overrideEntries = Object.values(localSnapshotOverrides.value);
+  if (props.snapshots === undefined) {
+    if (overrideEntries.length === 0) return undefined;
+    return overrideEntries;
+  }
+  if (overrideEntries.length === 0) return props.snapshots;
+
+  const map = new Map<string, MonthlySnapshot>();
+  for (const s of props.snapshots) {
+    map.set(s.yearMonth, s);
+  }
+  for (const ov of overrideEntries) {
+    const existing = map.get(ov.yearMonth);
+    if (!existing || ov.updatedAt >= existing.updatedAt) {
+      map.set(ov.yearMonth, ov);
+    }
+  }
+  return Array.from(map.values());
+});
+
+const userWealth = computed(() =>
+  deriveUserWealthHistory(effectiveSnapshots.value, props.careerRecords, props.transactions)
+);
 
 const emit = defineEmits<{
   (e: 'navigateToHome'): void;
+  (e: 'refreshData'): void;
 }>();
 
 // Estado do Seletor Rentabilidade vs Patrimônio vs Histórico & Fluxo
@@ -58,13 +98,148 @@ const selectedBenchmark = ref<BenchmarkType>('cdi');
 // Filtro único de período para toda a aba de Evolução
 const selectedYear = ref<EvolutionPeriodOption>('2026');
 
-// Filtro de ano para a tabela histórica completa (76 meses da planilha Rentabilidade)
-const ledgerYearFilter = ref<'ALL' | '2026' | '2025' | '2024' | '2023' | '2022' | '2021' | '2020'>('2026');
+// Filtro de ano para a tabela histórica completa
+const ledgerYearFilter = ref<string>('2026');
 
 // Modal educativo de cálculo da rentabilidade
 const isCalculationModalOpen = ref(false);
 
+// Estado do Modal de Edição de Card Mensal (Histórico & Fluxo)
+const editingRow = ref<WealthHistoryEntry | null>(null);
+const editInitialInput = ref('0,00');
+const editFinalInput = ref('0,00');
+const editIncomeInput = ref('0,00');
+const editExpensesInput = ref('0,00');
+const isSavingSnapshot = ref(false);
+
+function centsToInputStr(cents: number): string {
+  const absVal = Math.abs(Math.round(cents)) / 100;
+  return absVal.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function openEditMonthModal(row: WealthHistoryEntry) {
+  editingRow.value = row;
+  editInitialInput.value = centsToInputStr(row.initialNetWorthInCents);
+  editFinalInput.value = centsToInputStr(row.finalNetWorthInCents);
+  editIncomeInput.value = centsToInputStr(row.incomeInCents);
+  editExpensesInput.value = centsToInputStr(row.expensesInCents);
+}
+
+function closeEditMonthModal() {
+  editingRow.value = null;
+}
+
+function handleRecalculateAutoMonth() {
+  if (!editingRow.value) return;
+  const ym = editingRow.value.yearMonth;
+  const idx = userWealth.value.series.findIndex((s) => s.yearMonth === ym);
+  const prevFinal =
+    idx > 0
+      ? userWealth.value.series[idx - 1].finalNetWorthInCents
+      : editingRow.value.initialNetWorthInCents;
+
+  const auto = computeAutoMonthlyClosing(ym, prevFinal, props.transactions || []);
+  editInitialInput.value = centsToInputStr(auto.initialNetWorthInCents);
+  editIncomeInput.value = centsToInputStr(auto.incomeInCents);
+  editExpensesInput.value = centsToInputStr(auto.expensesInCents);
+  editFinalInput.value = centsToInputStr(auto.finalNetWorthInCents);
+}
+
+const editPreviewMetrics = computed(() => {
+  const initCents = parseBrlToCents(editInitialInput.value);
+  const finalCents = parseBrlToCents(editFinalInput.value);
+  const profitCents = finalCents - initCents;
+  const returnPct =
+    initCents > 0 ? Number((((finalCents / initCents) - 1) * 100).toFixed(2)) : 0;
+  return {
+    profitCents,
+    returnPct,
+  };
+});
+
+async function handleSaveEditedMonth() {
+  if (!editingRow.value || isSavingSnapshot.value) return;
+  isSavingSnapshot.value = true;
+  try {
+    const ym = editingRow.value.yearMonth;
+    const initialCents = parseBrlToCents(editInitialInput.value);
+    const finalCents = parseBrlToCents(editFinalInput.value);
+    const incomeCents = parseBrlToCents(editIncomeInput.value);
+    const expensesCents = parseBrlToCents(editExpensesInput.value);
+    const savingsRate =
+      incomeCents > 0
+        ? Number((((incomeCents - expensesCents) / incomeCents) * 100).toFixed(1))
+        : 0;
+
+    const existing = props.snapshots?.find((s) => s.yearMonth === ym);
+    const updatedSnapshot: MonthlySnapshot = {
+      yearMonth: ym,
+      incomeRealizedInCents: incomeCents,
+      expensesRealizedInCents: expensesCents,
+      savingsRatePercent: savingsRate,
+      installmentsCommitmentInCents: existing?.installmentsCommitmentInCents ?? 0,
+      portfolioTotalValueInCents: finalCents,
+      accountsBalanceInCents: incomeCents,
+      netWorthTotalInCents: finalCents,
+      initialNetWorthInCents: initialCents,
+      isManualOverride: true,
+      updatedAt: new Date().toISOString(),
+    };
+
+    localSnapshotOverrides.value = {
+      ...localSnapshotOverrides.value,
+      [ym]: updatedSnapshot,
+    };
+
+    await db.snapshots.put(updatedSnapshot);
+    try {
+      await cloudSyncService.upsertSnapshots([updatedSnapshot]);
+    } catch {
+      // Mantém persistência local mesmo se offline
+    }
+
+    emit('refreshData');
+    editingRow.value = null;
+  } finally {
+    isSavingSnapshot.value = false;
+  }
+}
+
+function formatFirstDayOfYm(ym: string): string {
+  const [y, m] = ym.split('-');
+  return `01/${m}/${y}`;
+}
+
+function formatLastDayOfYm(ym: string): string {
+  const [yStr, mStr] = ym.split('-');
+  const y = Number.parseInt(yStr || '2026', 10);
+  const m = Number.parseInt(mStr || '12', 10);
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${String(lastDay).padStart(2, '0')}/${mStr}/${yStr}`;
+}
+
 const currentBenchmark = computed(() => getBenchmark(selectedBenchmark.value));
+
+const availableLedgerYears = computed<string[]>(() => {
+  const yearsSet = new Set<string>(userWealth.value.series.map((r) => r.year));
+  const sortedYears = Array.from(yearsSet).sort((a, b) => b.localeCompare(a));
+  return ['ALL', ...sortedYears];
+});
+
+const historyStartYear = computed(() =>
+  userWealth.value.summary.startYearMonth !== '-'
+    ? userWealth.value.summary.startYearMonth.slice(0, 4)
+    : '2020'
+);
+
+const historyEndYear = computed(() =>
+  userWealth.value.summary.endYearMonth !== '-'
+    ? userWealth.value.summary.endYearMonth.slice(0, 4)
+    : '2026'
+);
 
 const filteredLedgerRows = computed(() => {
   const rows =
@@ -115,14 +290,24 @@ const periodConfig = computed(() => {
       0
     );
 
+    const firstSliceItem = slice[0];
+    const lastSliceItem = slice[slice.length - 1];
+    const dynamicDateRangeLabel = isSinceStart
+      ? firstSliceItem && lastSliceItem
+        ? `De ${formatFirstDayOfYm(firstSliceItem.yearMonth)} Até ${formatLastDayOfYm(lastSliceItem.yearMonth)}`
+        : 'De 01/07/2020 Até 31/10/2026'
+      : selectedYear.value === '12m'
+        ? firstSliceItem && lastSliceItem
+          ? `Últimos ${slice.length} Meses (${firstSliceItem.shortLabel} a ${lastSliceItem.shortLabel})`
+          : 'Últimos 12 Meses'
+        : selectedYear.value === '2026' || selectedYear.value === 'ytd'
+          ? firstSliceItem && lastSliceItem
+            ? `De ${formatFirstDayOfYm(firstSliceItem.yearMonth)} Até ${formatLastDayOfYm(lastSliceItem.yearMonth)}`
+            : 'De 01/01/2026 Até 31/12/2026'
+          : `De 01/01/${selectedYear.value} Até 31/12/${selectedYear.value}`;
+
     return {
-      dateRangeLabel: isSinceStart
-        ? 'De 01/07/2020 Até 31/10/2026'
-        : selectedYear.value === '12m'
-          ? 'Últimos 12 Meses (Nov/25 a Out/26)'
-          : selectedYear.value === '2026' || selectedYear.value === 'ytd'
-            ? 'De 01/01/2026 Até 31/10/2026'
-            : `De 01/01/${selectedYear.value} Até 31/12/${selectedYear.value}`,
+      dateRangeLabel: dynamicDateRangeLabel,
       profitMultiplier: 1.0,
       profitPct,
       exactCurrentTotal: lastVal,
@@ -1284,7 +1469,7 @@ function handleBarHover(idx: number) {
     </template>
 
     <!-- ========================================================================= -->
-    <!-- ABA 3 DEDICADA: HISTÓRICO & FLUXO PATRIMONIAL EM CARDS (2020–2026)        -->
+    <!-- ABA 3 DEDICADA: HISTÓRICO & FLUXO PATRIMONIAL EM CARDS                    -->
     <!-- ========================================================================= -->
     <div
       v-else-if="userWealth.hasHistory"
@@ -1294,10 +1479,10 @@ function handleBarHover(idx: number) {
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <h3 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-            <span>📊 Histórico Completo de Rentabilidade & Fluxo Patrimonial (2020–2026)</span>
+            <span>📊 Histórico Completo de Rentabilidade & Fluxo Patrimonial ({{ historyStartYear }}–{{ historyEndYear }})</span>
           </h3>
           <p class="text-[11px] text-[#71717A]">
-            Série histórica real de {{ userWealth.summary.totalMonths }} meses ({{ userWealth.summary.startYearMonth }} a {{ userWealth.summary.endYearMonth }}) em cards mensais integrada com seus saltos de carreira
+            Série histórica real de {{ userWealth.summary.totalMonths }} meses ({{ userWealth.summary.startYearMonth }} a {{ userWealth.summary.endYearMonth }}) em cards mensais integrada com seus saltos de carreira e fechamento automático
           </p>
         </div>
 
@@ -1310,7 +1495,7 @@ function handleBarHover(idx: number) {
             displayMode = 'patrimonio';
           "
         >
-          Ver Curva 2020–2026 no Gráfico ↑
+          Ver Curva {{ historyStartYear }}–{{ historyEndYear }} no Gráfico ↑
         </button>
       </div>
 
@@ -1352,19 +1537,19 @@ function handleBarHover(idx: number) {
 
         <div class="bg-[#09090B]/70 border border-border-subtle rounded-xl p-3">
           <span class="block text-[10px] font-bold uppercase tracking-wider text-[#71717A]">
-            Retorno em 2026
+            Retorno em {{ historyEndYear }}
           </span>
           <span class="text-sm font-mono font-extrabold text-accent-yellow mt-0.5 block">
-            +{{ userWealth.summary.ytd2026ReturnPct.toFixed(2).replace('.', ',') }}%
+            {{ userWealth.summary.ytd2026ReturnPct >= 0 ? '+' : '' }}{{ userWealth.summary.ytd2026ReturnPct.toFixed(2).replace('.', ',') }}%
           </span>
           <span class="text-[10px] text-[#A1A1AA]">Acumulado ano atual</span>
         </div>
       </div>
 
-      <!-- Cards de Retorno Anual Fechado (2020 a 2026) -->
+      <!-- Cards de Retorno Anual Fechado -->
       <div class="bg-[#09090B]/60 border border-border-subtle rounded-2xl p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span class="font-bold text-white">Desempenho por Ano Fechado (2020–2026)</span>
+          <span class="font-bold text-white">Desempenho por Ano Fechado ({{ historyStartYear }}–{{ historyEndYear }})</span>
           <span class="font-mono font-bold text-accent-yellow">
             Média Anual: +{{ userWealth.summary.averageAnnualReturnPct.toFixed(2).replace('.', ',') }}%
           </span>
@@ -1378,7 +1563,7 @@ function handleBarHover(idx: number) {
             :data-testid="`xp-annual-card-${item.year}`"
             class="bg-surface/80 hover:bg-surface-hover border border-border-subtle rounded-xl p-2.5 flex flex-col items-center justify-between gap-1 transition cursor-pointer"
             :class="ledgerYearFilter === item.year ? 'ring-1 ring-accent-yellow border-accent-yellow' : ''"
-            @click="ledgerYearFilter = item.year as any"
+            @click="ledgerYearFilter = item.year"
           >
             <span class="text-[11px] font-bold text-[#A1A1AA] font-mono">{{ item.year }}</span>
             <span
@@ -1398,7 +1583,7 @@ function handleBarHover(idx: number) {
       <div class="flex items-center justify-between gap-2 flex-wrap">
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
           <button
-            v-for="yr in ['ALL', '2026', '2025', '2024', '2023', '2022', '2021', '2020']"
+            v-for="yr in availableLedgerYears"
             :key="yr"
             type="button"
             :data-testid="`ledger-filter-${yr}`"
@@ -1408,9 +1593,9 @@ function handleBarHover(idx: number) {
                 ? 'bg-accent-yellow text-black border-accent-yellow'
                 : 'bg-surface text-[#A1A1AA] border-border-subtle hover:text-white'
             "
-            @click="ledgerYearFilter = yr as any"
+            @click="ledgerYearFilter = yr"
           >
-            {{ yr === 'ALL' ? 'Todos (76m)' : yr }}
+            {{ yr === 'ALL' ? `Todos (${userWealth.summary.totalMonths}m)` : yr }}
           </button>
         </div>
 
@@ -1425,17 +1610,40 @@ function handleBarHover(idx: number) {
           v-for="row in filteredLedgerRows"
           :key="row.yearMonth"
           data-testid="ledger-month-card"
-          class="bg-[#09090B]/70 hover:bg-[#18181B]/90 border border-border-subtle rounded-2xl p-4 space-y-3 transition"
+          :data-year-month="row.yearMonth"
+          class="bg-[#09090B]/70 hover:bg-[#18181B]/90 border rounded-2xl p-4 space-y-3 transition"
+          :class="row.isInProgress ? 'border-accent-yellow/40' : 'border-border-subtle'"
         >
-          <!-- Topo do Card: Mês/Ref + Marco de Carreira + Badge de Rentabilidade Mensal -->
+          <!-- Topo do Card: Mês/Ref + Status + Marco de Carreira + Badge de Rentabilidade + Editar -->
           <div class="flex items-start justify-between gap-2">
-            <div class="space-y-1 min-w-0">
+            <div class="space-y-1.5 min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="text-sm font-extrabold text-white font-mono">
                   {{ row.refDate }}
                 </span>
                 <span class="text-xs text-[#A1A1AA]">
                   • {{ row.fullName }}
+                </span>
+                <span
+                  v-if="row.isInProgress"
+                  data-testid="badge-month-in-progress"
+                  class="text-[10px] px-2 py-0.5 rounded-full bg-accent-yellow/15 text-accent-yellow border border-accent-yellow/35 font-bold uppercase tracking-wider"
+                >
+                  Em andamento
+                </span>
+                <span
+                  v-else-if="row.isAutoGenerated"
+                  data-testid="badge-month-auto"
+                  class="text-[10px] px-2 py-0.5 rounded-full bg-finance-invest/15 text-finance-invest border border-finance-invest/30 font-bold uppercase tracking-wider"
+                >
+                  Automático
+                </span>
+                <span
+                  v-else-if="row.isManualOverride"
+                  data-testid="badge-month-edited"
+                  class="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-[#D4D4D8] border border-white/15 font-bold uppercase tracking-wider"
+                >
+                  Editado
                 </span>
               </div>
 
@@ -1448,23 +1656,36 @@ function handleBarHover(idx: number) {
               </div>
             </div>
 
-            <div class="text-right shrink-0">
-              <span
-                class="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-mono font-extrabold border"
-                :class="
-                  row.monthlyReturnPct >= 0
-                    ? 'bg-finance-pos/10 text-finance-pos border-finance-pos/30'
-                    : 'bg-finance-neg/10 text-finance-neg border-finance-neg/30'
-                "
+            <div class="flex items-start gap-2 shrink-0">
+              <div class="text-right">
+                <span
+                  class="inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-mono font-extrabold border"
+                  :class="
+                    row.monthlyReturnPct >= 0
+                      ? 'bg-finance-pos/10 text-finance-pos border-finance-pos/30'
+                      : 'bg-finance-neg/10 text-finance-neg border-finance-neg/30'
+                  "
+                >
+                  {{ row.monthlyReturnPct >= 0 ? `+${row.monthlyReturnPct.toFixed(2).replace('.', ',')}%` : `${row.monthlyReturnPct.toFixed(2).replace('.', ',')}%` }}
+                </span>
+                <span
+                  class="block text-[11px] font-mono font-bold mt-1"
+                  :class="row.monthlyProfitInCents >= 0 ? 'text-finance-pos' : 'text-finance-neg'"
+                >
+                  {{ isPrivacyActive ? 'R$ •••••' : formatCentsToBrl(row.monthlyProfitInCents, { showSign: true }) }}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                :data-testid="`btn-edit-ledger-month-${row.yearMonth}`"
+                title="Editar fechamento do mês"
+                aria-label="Editar fechamento do mês"
+                class="p-1.5 rounded-lg bg-surface/80 hover:bg-surface-hover border border-border-subtle hover:border-accent-yellow/50 text-[#A1A1AA] hover:text-accent-yellow transition cursor-pointer"
+                @click="openEditMonthModal(row)"
               >
-                {{ row.monthlyReturnPct >= 0 ? `+${row.monthlyReturnPct.toFixed(2).replace('.', ',')}%` : `${row.monthlyReturnPct.toFixed(2).replace('.', ',')}%` }}
-              </span>
-              <span
-                class="block text-[11px] font-mono font-bold mt-1"
-                :class="row.monthlyProfitInCents >= 0 ? 'text-finance-pos' : 'text-finance-neg'"
-              >
-                {{ isPrivacyActive ? 'R$ •••••' : formatCentsToBrl(row.monthlyProfitInCents, { showSign: true }) }}
-              </span>
+                <AppIcon name="edit" size="13" />
+              </button>
             </div>
           </div>
 
@@ -1509,11 +1730,172 @@ function handleBarHover(idx: number) {
 
           <!-- Rodapé do Card: Evolução acumulada desde o início -->
           <div class="flex items-center justify-between text-[11px] pt-1 text-[#A1A1AA]">
-            <span>Evolução desde 07/2020</span>
+            <span>Evolução desde {{ userWealth.series[0]?.refDate || '07/2020' }}</span>
             <span class="font-mono font-bold text-accent-yellow">
-              +{{ row.cumulativeReturnPct.toFixed(1).replace('.', ',') }}%
+              {{ row.cumulativeReturnPct >= 0 ? '+' : '' }}{{ row.cumulativeReturnPct.toFixed(1).replace('.', ',') }}%
             </span>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL DE EDIÇÃO DE FECHAMENTO MENSAL (HISTÓRICO & FLUXO) -->
+    <div
+      v-if="editingRow"
+      data-testid="modal-edit-ledger-month"
+      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+      @click.self="closeEditMonthModal"
+    >
+      <div class="bg-surface border border-border-subtle rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div class="flex items-center justify-between border-b border-border-subtle pb-3">
+          <div>
+            <h4 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+              <span>Editar Fechamento • {{ editingRow.refDate }}</span>
+            </h4>
+            <p class="text-[11px] text-[#71717A] mt-0.5">
+              {{ editingRow.fullName }} {{ editingRow.isInProgress ? '(Mês em andamento)' : '' }}
+            </p>
+          </div>
+          <button
+            type="button"
+            class="text-[#A1A1AA] hover:text-white text-lg p-1 cursor-pointer"
+            @click="closeEditMonthModal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <!-- Botão de Recalcular Automático a partir do Extrato -->
+        <div class="flex items-center justify-between gap-2 bg-background/80 border border-border-subtle rounded-xl p-2.5">
+          <div class="text-[11px] text-[#A1A1AA]">
+            Puxar entradas, saídas e fechamento automaticamente do Extrato
+          </div>
+          <button
+            type="button"
+            data-testid="btn-recalc-auto-month"
+            class="px-2.5 py-1.5 rounded-lg bg-finance-invest/15 hover:bg-finance-invest/25 border border-finance-invest/35 text-finance-invest text-[11px] font-bold whitespace-nowrap transition cursor-pointer shrink-0"
+            @click="handleRecalculateAutoMonth"
+          >
+            Recalcular auto
+          </button>
+        </div>
+
+        <!-- Campos de Edição 2x2 -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA] mb-1">
+              Patr. Inicial (R$)
+            </label>
+            <input
+              data-testid="input-edit-month-initial"
+              :value="editInitialInput"
+              type="text"
+              inputmode="numeric"
+              class="w-full bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 py-2 text-xs font-mono font-bold text-white outline-none"
+              @input="(e: Event) => {
+                const target = e.target as HTMLInputElement;
+                const sanitized = sanitizeCurrencyInput(target.value);
+                editInitialInput = sanitized;
+                target.value = sanitized;
+              }"
+              @blur="editInitialInput = normalizeCurrencyOnBlur(editInitialInput)"
+            />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-[#A1A1AA] mb-1">
+              Patr. Final (R$)
+            </label>
+            <input
+              data-testid="input-edit-month-final"
+              :value="editFinalInput"
+              type="text"
+              inputmode="numeric"
+              class="w-full bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 py-2 text-xs font-mono font-extrabold text-white outline-none"
+              @input="(e: Event) => {
+                const target = e.target as HTMLInputElement;
+                const sanitized = sanitizeCurrencyInput(target.value);
+                editFinalInput = sanitized;
+                target.value = sanitized;
+              }"
+              @blur="editFinalInput = normalizeCurrencyOnBlur(editFinalInput)"
+            />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-finance-pos mb-1">
+              Ganhos / Entradas (R$)
+            </label>
+            <input
+              data-testid="input-edit-month-income"
+              :value="editIncomeInput"
+              type="text"
+              inputmode="numeric"
+              class="w-full bg-background border border-border-subtle focus:border-finance-pos rounded-xl px-3 py-2 text-xs font-mono font-bold text-finance-pos outline-none"
+              @input="(e: Event) => {
+                const target = e.target as HTMLInputElement;
+                const sanitized = sanitizeCurrencyInput(target.value);
+                editIncomeInput = sanitized;
+                target.value = sanitized;
+              }"
+              @blur="editIncomeInput = normalizeCurrencyOnBlur(editIncomeInput)"
+            />
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold uppercase tracking-wider text-finance-neg mb-1">
+              Gastos / Saídas (R$)
+            </label>
+            <input
+              data-testid="input-edit-month-expenses"
+              :value="editExpensesInput"
+              type="text"
+              inputmode="numeric"
+              class="w-full bg-background border border-border-subtle focus:border-finance-neg rounded-xl px-3 py-2 text-xs font-mono font-bold text-finance-neg outline-none"
+              @input="(e: Event) => {
+                const target = e.target as HTMLInputElement;
+                const sanitized = sanitizeCurrencyInput(target.value);
+                editExpensesInput = sanitized;
+                target.value = sanitized;
+              }"
+              @blur="editExpensesInput = normalizeCurrencyOnBlur(editExpensesInput)"
+            />
+          </div>
+        </div>
+
+        <!-- Preview de Variação & Rentabilidade -->
+        <div class="flex items-center justify-between bg-background/70 border border-border-subtle/70 rounded-xl px-3 py-2 text-xs font-mono">
+          <span class="text-[#A1A1AA] font-sans">Variação estimada</span>
+          <div class="flex items-center gap-2">
+            <span :class="editPreviewMetrics.profitCents >= 0 ? 'text-finance-pos font-bold' : 'text-finance-neg font-bold'">
+              {{ formatCentsToBrl(editPreviewMetrics.profitCents, { showSign: true }) }}
+            </span>
+            <span
+              class="px-2 py-0.5 rounded-md font-extrabold text-[11px]"
+              :class="editPreviewMetrics.returnPct >= 0 ? 'bg-finance-pos/15 text-finance-pos' : 'bg-finance-neg/15 text-finance-neg'"
+            >
+              {{ editPreviewMetrics.returnPct >= 0 ? '+' : '' }}{{ editPreviewMetrics.returnPct.toFixed(2).replace('.', ',') }}%
+            </span>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle">
+          <button
+            type="button"
+            class="px-3.5 py-2 rounded-xl bg-background hover:bg-surface-hover border border-border-subtle text-xs font-semibold text-[#A1A1AA] hover:text-white transition cursor-pointer"
+            @click="closeEditMonthModal"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            data-testid="btn-save-ledger-month"
+            :disabled="isSavingSnapshot"
+            class="px-4 py-2 rounded-xl bg-accent-yellow hover:bg-accent-yellow-hover text-black font-extrabold text-xs transition cursor-pointer disabled:opacity-50"
+            @click="handleSaveEditedMonth"
+          >
+            {{ isSavingSnapshot ? 'Salvando...' : 'Salvar Fechamento' }}
+          </button>
         </div>
       </div>
     </div>

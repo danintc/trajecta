@@ -567,6 +567,7 @@ async function handleLogout() {
           v-else-if="activeTab === 'invest'"
           key="screen-invest"
           :assets="assets"
+          :transactions="transactions"
           :snapshots="snapshots"
           :career-records="careerRecords"
           :is-privacy-active="isPrivacyActive"

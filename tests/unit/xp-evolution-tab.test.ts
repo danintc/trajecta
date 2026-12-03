@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { mount, flushPromises } from '@vue/test-utils';
 import XpEvolutionTab from '@/adapters/in/ui/components/XpEvolutionTab.vue';
+import { clearTestDatabase, db } from '@/adapters/out/storage/dexie-db';
+import { cloudSyncService } from '@/adapters/out/storage/cloud-sync.service';
+import type { MonthlySnapshot } from '@/core/domain/snapshot.entity';
+import type { Transaction } from '@/core/domain/transaction.entity';
 
 describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
   it('deve renderizar a estrutura completa de Rentabilidade e Evolução Patrimonial', () => {
@@ -358,5 +362,170 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
     const bar0 = wrapper.find('[data-testid="evolution-bar-0"]');
     expect(bar0.exists()).toBe(true);
     expect(bar0.classes()).toContain('shrink-0');
+  });
+
+  describe('Fechamento Automático (Nov/Dez) e Edição de Cards no Histórico & Fluxo', () => {
+    beforeEach(async () => {
+      vi.restoreAllMocks();
+      await clearTestDatabase();
+      vi.spyOn(cloudSyncService, 'upsertSnapshots').mockResolvedValue();
+    });
+
+    it('deve incluir automaticamente os meses subsequentes (ex: Novembro fechado e Dezembro em andamento) com base nas transações e fechamento anterior', async () => {
+      const snapshotsEndingOct: MonthlySnapshot[] = [
+        {
+          yearMonth: '2026-10',
+          incomeRealizedInCents: 1050312,
+          expensesRealizedInCents: 780514,
+          savingsRatePercent: 25.7,
+          installmentsCommitmentInCents: 0,
+          portfolioTotalValueInCents: 4656338,
+          accountsBalanceInCents: 1050312,
+          netWorthTotalInCents: 4656338,
+          updatedAt: '2026-10-31T23:59:59Z',
+        },
+      ];
+
+      const txsNovDec: Transaction[] = [
+        {
+          id: 'tx-nov-inc',
+          type: 'income',
+          description: 'Salário Novembro',
+          amountInCents: 800000, // R$ 8.000,00
+          date: '2026-11-05',
+          categoryId: 'cat-salario',
+          accountOrCard: 'Conta Principal',
+          isInstallment: false,
+          createdAt: '2026-11-05T10:00:00Z',
+          updatedAt: '2026-11-05T10:00:00Z',
+        },
+        {
+          id: 'tx-nov-exp',
+          type: 'expense',
+          description: 'Despesas Novembro',
+          amountInCents: 300000, // R$ 3.000,00
+          date: '2026-11-20',
+          categoryId: 'cat-alimentacao',
+          accountOrCard: 'Cartão',
+          isInstallment: false,
+          createdAt: '2026-11-20T10:00:00Z',
+          updatedAt: '2026-11-20T10:00:00Z',
+        },
+        {
+          id: 'tx-dec-exp',
+          type: 'expense',
+          description: 'Café Dezembro (mês incompleto)',
+          amountInCents: 5000, // R$ 50,00
+          date: '2026-12-01',
+          categoryId: 'cat-alimentacao',
+          accountOrCard: 'Cartão',
+          isInstallment: false,
+          createdAt: '2026-12-01T10:00:00Z',
+          updatedAt: '2026-12-01T10:00:00Z',
+        },
+      ];
+
+      const wrapper = mount(XpEvolutionTab, {
+        props: {
+          assets: [],
+          isPrivacyActive: false,
+          snapshots: snapshotsEndingOct,
+          transactions: txsNovDec,
+        },
+      });
+
+      await wrapper.find('[data-testid="tab-mode-historico"]').trigger('click');
+
+      const cards = wrapper.findAll('[data-testid="ledger-month-card"]');
+      const yearMonths = cards.map((c) => c.attributes('data-year-month'));
+
+      // Deve conter 2026-10 (salvo), 2026-11 (fechamento automático) e 2026-12 (em andamento)
+      expect(yearMonths).toContain('2026-10');
+      expect(yearMonths).toContain('2026-11');
+      expect(yearMonths).toContain('2026-12');
+
+      const novCard = cards.find((c) => c.attributes('data-year-month') === '2026-11');
+      expect(novCard).toBeDefined();
+      // Patr. inicial Nov = 46.563,38 | Entradas = 8.000,00 | Saídas = 3.000,00 | Patr. final = 51.563,38
+      expect(novCard!.text()).toContain('46.563,38');
+      expect(novCard!.text()).toContain('8.000,00');
+      expect(novCard!.text()).toContain('3.000,00');
+      expect(novCard!.text()).toContain('51.563,38');
+      expect(novCard!.find('[data-testid="badge-month-auto"]').exists()).toBe(true);
+
+      const decCard = cards.find((c) => c.attributes('data-year-month') === '2026-12');
+      expect(decCard).toBeDefined();
+      // Patr. inicial Dez = 51.563,38 | Saídas = 50,00 | Patr. final = 51.513,38 | Badge "Em andamento"
+      expect(decCard!.text()).toContain('51.563,38');
+      expect(decCard!.text()).toContain('50,00');
+      expect(decCard!.text()).toContain('51.513,38');
+      expect(decCard!.find('[data-testid="badge-month-in-progress"]').exists()).toBe(true);
+    });
+
+    it('deve permitir editar um card mensal, recalcular automaticamente e salvar o fechamento no banco', async () => {
+      const snapshots: MonthlySnapshot[] = [
+        {
+          yearMonth: '2026-10',
+          incomeRealizedInCents: 1000000,
+          expensesRealizedInCents: 400000,
+          savingsRatePercent: 60,
+          installmentsCommitmentInCents: 0,
+          portfolioTotalValueInCents: 4000000,
+          accountsBalanceInCents: 1000000,
+          netWorthTotalInCents: 4000000,
+          updatedAt: '2026-10-31T23:59:59Z',
+        },
+      ];
+
+      const wrapper = mount(XpEvolutionTab, {
+        props: {
+          assets: [],
+          isPrivacyActive: false,
+          snapshots,
+          transactions: [],
+        },
+      });
+
+      await wrapper.find('[data-testid="tab-mode-historico"]').trigger('click');
+
+      // Abrir modal de edição de Novembro (2026-11)
+      const editBtn = wrapper.find('[data-testid="btn-edit-ledger-month-2026-11"]');
+      expect(editBtn.exists()).toBe(true);
+      await editBtn.trigger('click');
+
+      expect(wrapper.find('[data-testid="modal-edit-ledger-month"]').exists()).toBe(true);
+
+      // Alterar Patrimônio Final e Entradas
+      const finalInput = wrapper.find('[data-testid="input-edit-month-final"]');
+      await finalInput.setValue('45.000,00');
+      const incomeInput = wrapper.find('[data-testid="input-edit-month-income"]');
+      await incomeInput.setValue('7.500,00');
+      const expensesInput = wrapper.find('[data-testid="input-edit-month-expenses"]');
+      await expensesInput.setValue('2.500,00');
+
+      await wrapper.find('[data-testid="btn-save-ledger-month"]').trigger('click');
+      await flushPromises();
+
+      // Modal fecha, emite refreshData e persiste no Dexie
+      await vi.waitFor(() => {
+        expect(wrapper.find('[data-testid="modal-edit-ledger-month"]').exists()).toBe(false);
+      });
+      expect(wrapper.emitted('refreshData')).toBeTruthy();
+      expect(cloudSyncService.upsertSnapshots).toHaveBeenCalledTimes(1);
+
+      const saved = await db.snapshots.get('2026-11');
+      expect(saved).toBeDefined();
+      expect(saved!.netWorthTotalInCents).toBe(4500000);
+      expect(saved!.incomeRealizedInCents).toBe(750000);
+      expect(saved!.expensesRealizedInCents).toBe(250000);
+      expect(saved!.isManualOverride).toBe(true);
+
+      // Card atualizado imediatamente na UI com badge "Editado"
+      const novCard = wrapper
+        .findAll('[data-testid="ledger-month-card"]')
+        .find((c) => c.attributes('data-year-month') === '2026-11');
+      expect(novCard!.text()).toContain('45.000,00');
+      expect(novCard!.find('[data-testid="badge-month-edited"]').exists()).toBe(true);
+    });
   });
 });

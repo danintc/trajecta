@@ -25,7 +25,9 @@ export interface HomeScreenProps {
 }
 
 const props = defineProps<HomeScreenProps>();
-const userWealth = computed(() => deriveUserWealthHistory(props.snapshots, props.careerRecords));
+const userWealth = computed(() =>
+  deriveUserWealthHistory(props.snapshots, props.careerRecords, props.transactions)
+);
 
 const emit = defineEmits<{
   (e: 'openAddModal'): void;

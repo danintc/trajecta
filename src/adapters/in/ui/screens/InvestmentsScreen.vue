@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { Asset } from '@/core/domain/asset.entity';
+import type { Transaction } from '@/core/domain/transaction.entity';
 import type { MonthlySnapshot } from '@/core/domain/snapshot.entity';
 import type { CareerRecord } from '@/core/domain/career.entity';
 import {
@@ -23,6 +24,7 @@ export interface InvestmentsScreenProps {
   assets: Asset[];
   isPrivacyActive: boolean;
   initialSubTab?: InvestSubTab;
+  transactions?: Transaction[];
   snapshots?: MonthlySnapshot[];
   careerRecords?: CareerRecord[];
 }
@@ -313,11 +315,13 @@ async function handleDeleteAsset(asset: Asset) {
     <div v-show="activeSubTab === 'evolution'" class="space-y-5 subview-transition-panel">
       <XpEvolutionTab
         :assets="assets"
+        :transactions="transactions"
         :is-privacy-active="isPrivacyActive"
         :total-invested-in-cents="totalInvestedInCents"
         :snapshots="snapshots"
         :career-records="careerRecords"
         @navigate-to-home="emit('navigateToHome')"
+        @refresh-data="emit('refreshData')"
       />
 
       <!-- BANNER DE ACESSO AO SIMULADOR DE FASES -->
