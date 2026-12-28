@@ -1740,13 +1740,16 @@ function handleBarHover(idx: number) {
     </div>
 
     <!-- MODAL DE EDIÇÃO DE FECHAMENTO MENSAL (HISTÓRICO & FLUXO) -->
-    <div
-      v-if="editingRow"
-      data-testid="modal-edit-ledger-month"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      @click.self="closeEditMonthModal"
-    >
-      <div class="bg-surface border border-border-subtle rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+    <Teleport to="body">
+      <div
+        v-if="editingRow"
+        data-testid="modal-edit-ledger-month"
+        role="dialog"
+        aria-modal="true"
+        class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        @click.self="closeEditMonthModal"
+      >
+        <div class="bg-surface border border-border-subtle rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-5 space-y-4 shadow-2xl">
         <div class="flex items-center justify-between border-b border-border-subtle pb-3">
           <div>
             <h4 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
@@ -1898,62 +1901,68 @@ function handleBarHover(idx: number) {
           </button>
         </div>
       </div>
-    </div>
+      </div>
+    </Teleport>
 
     <!-- MODAL EDUCATIVO: Entenda o cálculo da evolução patrimonial -->
-    <div
-      v-if="isCalculationModalOpen"
-      class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-      @click.self="isCalculationModalOpen = false"
-    >
-      <div class="bg-surface border border-border-subtle rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
-        <div class="flex items-center justify-between border-b border-border-subtle pb-3">
-          <h4 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-            <span>📊</span>
-            <span>Cálculo da Evolução Patrimonial</span>
-          </h4>
-          <button
-            type="button"
-            class="text-[#A1A1AA] hover:text-white text-lg p-1"
-            @click="isCalculationModalOpen = false"
-          >
-            ✕
-          </button>
-        </div>
-
-        <div class="space-y-3 text-xs text-[#D4D4D8] leading-relaxed">
-          <p>
-            A metodologia segue o padrão do mercado financeiro e da <strong>XP Investimentos</strong>, utilizando o <strong>TWR (Time-Weighted Rate of Return)</strong> ou Retorno Ponderado pelo Tempo.
-          </p>
-          <div class="p-3 bg-background rounded-xl border border-border-subtle space-y-2">
-            <h5 class="font-bold text-white flex items-center gap-1.5">
-              <span>🎯 Neutralização de Fluxo de Caixa</span>
-            </h5>
-            <p class="text-[#A1A1AA]">
-              Aportes e resgates (movimentações) não distorcem a sua taxa de rentabilidade percentual. Se você aportar R$ 50.000, o patrimônio sobe, mas sua rentabilidade percentual reflete estritamente o ganho dos investimentos.
-            </p>
+    <Teleport to="body">
+      <div
+        v-if="isCalculationModalOpen"
+        data-testid="modal-calculation-info"
+        role="dialog"
+        aria-modal="true"
+        class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        @click.self="isCalculationModalOpen = false"
+      >
+        <div class="bg-surface border border-border-subtle rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+          <div class="flex items-center justify-between border-b border-border-subtle pb-3">
+            <h4 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+              <span>📊</span>
+              <span>Cálculo da Evolução Patrimonial</span>
+            </h4>
+            <button
+              type="button"
+              class="text-[#A1A1AA] hover:text-white text-lg p-1"
+              @click="isCalculationModalOpen = false"
+            >
+              ✕
+            </button>
           </div>
 
-          <div class="p-3 bg-background rounded-xl border border-border-subtle space-y-2">
-            <h5 class="font-bold text-white flex items-center gap-1.5">
-              <span>💰 Proventos e Impostos</span>
-            </h5>
-            <p class="text-[#A1A1AA]">
-              Dividendos e JCP são somados automaticamente ao rendimento da carteira. Os tributos retidos na fonte (IRRF) ou recolhidos via DARF são contabilizados no campo "Imposto de Renda pago" e descontados na variação líquida.
+          <div class="space-y-3 text-xs text-[#D4D4D8] leading-relaxed">
+            <p>
+              A metodologia segue o padrão do mercado financeiro e da <strong>XP Investimentos</strong>, utilizando o <strong>TWR (Time-Weighted Rate of Return)</strong> ou Retorno Ponderado pelo Tempo.
             </p>
-          </div>
-        </div>
+            <div class="p-3 bg-background rounded-xl border border-border-subtle space-y-2">
+              <h5 class="font-bold text-white flex items-center gap-1.5">
+                <span>🎯 Neutralização de Fluxo de Caixa</span>
+              </h5>
+              <p class="text-[#A1A1AA]">
+                Aportes e resgates (movimentações) não distorcem a sua taxa de rentabilidade percentual. Se você aportar R$ 50.000, o patrimônio sobe, mas sua rentabilidade percentual reflete estritamente o ganho dos investimentos.
+              </p>
+            </div>
 
-        <div class="pt-2 flex justify-end">
-          <button
-            type="button"
-            class="px-4 py-2 bg-white text-black font-bold text-xs rounded-xl hover:bg-[#E4E4E7] transition"
-            @click="isCalculationModalOpen = false"
-          >
-            Entendido
-          </button>
+            <div class="p-3 bg-background rounded-xl border border-border-subtle space-y-2">
+              <h5 class="font-bold text-white flex items-center gap-1.5">
+                <span>💰 Proventos e Impostos</span>
+              </h5>
+              <p class="text-[#A1A1AA]">
+                Dividendos e JCP são somados automaticamente ao rendimento da carteira. Os tributos retidos na fonte (IRRF) ou recolhidos via DARF são contabilizados no campo "Imposto de Renda pago" e descontados na variação líquida.
+              </p>
+            </div>
+          </div>
+
+          <div class="pt-2 flex justify-end">
+            <button
+              type="button"
+              class="px-4 py-2 bg-white text-black font-bold text-xs rounded-xl hover:bg-[#E4E4E7] transition"
+              @click="isCalculationModalOpen = false"
+            >
+              Entendido
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>

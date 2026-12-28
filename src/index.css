@@ -220,7 +220,7 @@
 }
 
 .subview-transition-panel {
-  animation: trajectaSubViewIn 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: trajectaSubViewIn 260ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 /* 5. Expansão e recolhimento suave (Smooth Accordion / Menu Expand na mesma página) */
@@ -253,7 +253,7 @@
 }
 
 .expand-item-smooth {
-  animation: trajectaExpandedItemIn 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: trajectaExpandedItemIn 260ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 /* 6. Dropdown / Popover flutuante (ex: Menu de Conta) */

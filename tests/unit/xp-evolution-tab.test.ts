@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
+import { mount, flushPromises, DOMWrapper } from '@vue/test-utils';
 import XpEvolutionTab from '@/adapters/in/ui/components/XpEvolutionTab.vue';
 import { clearTestDatabase, db } from '@/adapters/out/storage/dexie-db';
 import { cloudSyncService } from '@/adapters/out/storage/cloud-sync.service';
@@ -126,7 +126,7 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
     expect(wrapper.text()).toContain('23,01%');
   });
 
-  it('deve abrir o modal educativo "Entenda o cálculo da evolução patrimonial"', async () => {
+  it('deve abrir o modal educativo "Entenda o cálculo da evolução patrimonial" teleportado para o body', async () => {
     const wrapper = mount(XpEvolutionTab, {
       props: {
         assets: [],
@@ -138,9 +138,14 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
     expect(infoBtn).toBeDefined();
     await infoBtn!.trigger('click');
 
-    expect(wrapper.text()).toContain('Cálculo da Evolução Patrimonial');
-    expect(wrapper.text()).toContain('TWR (Time-Weighted Rate of Return)');
-    expect(wrapper.text()).toContain('Neutralização de Fluxo de Caixa');
+    const modal = document.body.querySelector('[data-testid="modal-calculation-info"]');
+    expect(modal).not.toBeNull();
+    expect(wrapper.find('[data-testid="modal-calculation-info"]').exists()).toBe(false);
+    expect(modal!.textContent).toContain('Cálculo da Evolução Patrimonial');
+    expect(modal!.textContent).toContain('TWR (Time-Weighted Rate of Return)');
+    expect(modal!.textContent).toContain('Neutralização de Fluxo de Caixa');
+
+    wrapper.unmount();
   });
 
   it('deve mostrar o valor de cada coordenada ao passar o mouse/dedo ou clicar e atualizar todos os dados abaixo para o ponto selecionado', async () => {
@@ -493,22 +498,26 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
       expect(editBtn.exists()).toBe(true);
       await editBtn.trigger('click');
 
-      expect(wrapper.find('[data-testid="modal-edit-ledger-month"]').exists()).toBe(true);
+      // Deve ser teleportado para document.body (fora da árvore do componente para não ficar preso por transforms)
+      expect(wrapper.find('[data-testid="modal-edit-ledger-month"]').exists()).toBe(false);
+      const modalEl = document.body.querySelector('[data-testid="modal-edit-ledger-month"]');
+      expect(modalEl).not.toBeNull();
+      const modal = new DOMWrapper(modalEl as HTMLElement);
 
       // Alterar Patrimônio Final e Entradas
-      const finalInput = wrapper.find('[data-testid="input-edit-month-final"]');
+      const finalInput = modal.find('[data-testid="input-edit-month-final"]');
       await finalInput.setValue('45.000,00');
-      const incomeInput = wrapper.find('[data-testid="input-edit-month-income"]');
+      const incomeInput = modal.find('[data-testid="input-edit-month-income"]');
       await incomeInput.setValue('7.500,00');
-      const expensesInput = wrapper.find('[data-testid="input-edit-month-expenses"]');
+      const expensesInput = modal.find('[data-testid="input-edit-month-expenses"]');
       await expensesInput.setValue('2.500,00');
 
-      await wrapper.find('[data-testid="btn-save-ledger-month"]').trigger('click');
+      await modal.find('[data-testid="btn-save-ledger-month"]').trigger('click');
       await flushPromises();
 
       // Modal fecha, emite refreshData e persiste no Dexie
       await vi.waitFor(() => {
-        expect(wrapper.find('[data-testid="modal-edit-ledger-month"]').exists()).toBe(false);
+        expect(document.body.querySelector('[data-testid="modal-edit-ledger-month"]')).toBeNull();
       });
       expect(wrapper.emitted('refreshData')).toBeTruthy();
       expect(cloudSyncService.upsertSnapshots).toHaveBeenCalledTimes(1);
@@ -526,6 +535,8 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
         .find((c) => c.attributes('data-year-month') === '2026-11');
       expect(novCard!.text()).toContain('45.000,00');
       expect(novCard!.find('[data-testid="badge-month-edited"]').exists()).toBe(true);
+
+      wrapper.unmount();
     });
   });
 });
