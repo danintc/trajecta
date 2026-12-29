@@ -538,5 +538,138 @@ describe('XpEvolutionTab Component (Estilo XP Prints 1, 2 e 3)', () => {
 
       wrapper.unmount();
     });
+
+    it('deve sincronizar o Patrimônio Final com a Carteira+Caixa da Home e neutralizar aportes automáticos da Rentabilidade (sem inflar % do CDI)', async () => {
+      const snapshots2026: MonthlySnapshot[] = [
+        {
+          yearMonth: '2026-01',
+          incomeRealizedInCents: 457627,
+          expensesRealizedInCents: 930387,
+          savingsRatePercent: 0,
+          installmentsCommitmentInCents: 0,
+          portfolioTotalValueInCents: 2919995,
+          accountsBalanceInCents: 457627,
+          netWorthTotalInCents: 2919995,
+          initialNetWorthInCents: 3423457,
+          updatedAt: '2026-01-31T23:59:59Z',
+        },
+        {
+          yearMonth: '2026-10',
+          incomeRealizedInCents: 1050312,
+          expensesRealizedInCents: 780514,
+          savingsRatePercent: 25.7,
+          installmentsCommitmentInCents: 0,
+          portfolioTotalValueInCents: 4656338,
+          accountsBalanceInCents: 1050312,
+          netWorthTotalInCents: 4656338,
+          updatedAt: '2026-10-31T23:59:59Z',
+        },
+      ];
+
+      const assets = [
+        {
+          id: 'asset-res',
+          tickerOrName: 'Reserva XP',
+          assetClass: 'reserva_emergencia' as const,
+          institution: 'XP',
+          totalQuantity: 1,
+          averagePriceInCents: 748488,
+          currentPriceInCents: 748488,
+          targetPercent: 15,
+          createdAt: '2026-10-01T12:00:00Z',
+          updatedAt: '2026-10-01T12:00:00Z',
+        },
+        {
+          id: 'asset-eq',
+          tickerOrName: 'Carteira Restante',
+          assetClass: 'internacional' as const,
+          institution: 'XP',
+          totalQuantity: 1,
+          averagePriceInCents: 3907651,
+          currentPriceInCents: 3907651,
+          targetPercent: 85,
+          createdAt: '2026-10-01T12:00:00Z',
+          updatedAt: '2026-10-01T12:00:00Z',
+        },
+      ];
+
+      const txsNovDec: Transaction[] = [
+        {
+          id: 'tx-nov-inc',
+          type: 'income',
+          description: 'Salário Nov',
+          amountInCents: 510000,
+          date: '2026-11-05',
+          categoryId: 'cat-salario',
+          accountOrCard: 'Conta Principal',
+          isInstallment: false,
+          createdAt: '2026-11-05T10:00:00Z',
+          updatedAt: '2026-11-05T10:00:00Z',
+        },
+        {
+          id: 'tx-nov-exp',
+          type: 'expense',
+          description: 'Gastos Nov',
+          amountInCents: 32838,
+          date: '2026-11-20',
+          categoryId: 'cat-outros',
+          accountOrCard: 'Cartão',
+          isInstallment: false,
+          createdAt: '2026-11-20T10:00:00Z',
+          updatedAt: '2026-11-20T10:00:00Z',
+        },
+        {
+          id: 'tx-dec-inc',
+          type: 'income',
+          description: 'Salário Dez',
+          amountInCents: 1020000,
+          date: '2026-12-05',
+          categoryId: 'cat-salario',
+          accountOrCard: 'Conta Principal',
+          isInstallment: false,
+          createdAt: '2026-12-05T10:00:00Z',
+          updatedAt: '2026-12-05T10:00:00Z',
+        },
+        {
+          id: 'tx-dec-exp',
+          type: 'expense',
+          description: 'Gastos Dez',
+          amountInCents: 32838,
+          date: '2026-12-20',
+          categoryId: 'cat-outros',
+          accountOrCard: 'Cartão',
+          isInstallment: false,
+          createdAt: '2026-12-20T10:00:00Z',
+          updatedAt: '2026-12-20T10:00:00Z',
+        },
+      ];
+
+      const wrapper = mount(XpEvolutionTab, {
+        props: {
+          assets,
+          isPrivacyActive: false,
+          snapshots: snapshots2026,
+          transactions: txsNovDec,
+        },
+      });
+
+      // Na aba Rentabilidade: aportes de Nov/Dez (+14.643,24) são neutralizados -> lucro real ~12.326,82 (29,66%, não 78,79% / 722,84% do CDI)
+      expect(wrapper.find('[data-testid="evolution-header-primary-value"]').text()).toContain('12.326,82');
+      expect(wrapper.find('[data-testid="evolution-header-profit-pct"]').text()).toContain('29,66%');
+      expect(wrapper.text()).not.toContain('722,84% do CDI');
+
+      // Na aba Patrimônio: exatamente o mesmo valor consolidado da Home (R$ 61.204,63)
+      await wrapper.find('[data-testid="tab-mode-patrimonio"]').trigger('click');
+      expect(wrapper.find('[data-testid="evolution-header-primary-value"]').text()).toContain('61.204,63');
+
+      // Na aba Histórico & Fluxo: card 12/2026 também fecha em R$ 61.204,63
+      await wrapper.find('[data-testid="tab-mode-historico"]').trigger('click');
+      const decCard = wrapper
+        .findAll('[data-testid="ledger-month-card"]')
+        .find((c) => c.attributes('data-year-month') === '2026-12');
+      expect(decCard).toBeDefined();
+      expect(decCard!.text()).toContain('61.204,63');
+    });
   });
 });
+

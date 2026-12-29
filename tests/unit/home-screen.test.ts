@@ -193,4 +193,124 @@ describe('HomeScreen Component (Pure Dashboard com Donut Charts & Net Worth)', (
     expect(wrapper.find('[data-testid="kpi-income"]').text()).toContain('5.100,00');
     expect(wrapper.find('[data-testid="kpi-balance"]').text()).toContain('4.771,62');
   });
+
+  it('deve manter Patrimônio Líquido, Ativos, KPIs mensais e botão Evolução 100% sincronizados com fluxo de caixa pós-snapshot mesmo havendo reserva_emergencia na carteira', async () => {
+    const snapshots = [
+      {
+        yearMonth: '2026-10',
+        incomeRealizedInCents: 1050312,
+        expensesRealizedInCents: 780514,
+        savingsRatePercent: 25.7,
+        installmentsCommitmentInCents: 0,
+        portfolioTotalValueInCents: 4656338,
+        accountsBalanceInCents: 1050312,
+        netWorthTotalInCents: 4656338,
+        updatedAt: '2026-10-31T23:59:59Z',
+      },
+    ];
+
+    const assetsWithEmergency: Asset[] = [
+      {
+        id: 'asset-res',
+        tickerOrName: 'Reserva XP',
+        assetClass: 'reserva_emergencia',
+        institution: 'XP',
+        totalQuantity: 1,
+        averagePriceInCents: 748488,
+        currentPriceInCents: 748488,
+        targetPercent: 15,
+        createdAt: '2026-10-01T12:00:00Z',
+        updatedAt: '2026-10-01T12:00:00Z',
+      },
+      {
+        id: 'asset-eq',
+        tickerOrName: 'Carteira Restante',
+        assetClass: 'internacional',
+        institution: 'XP',
+        totalQuantity: 1,
+        averagePriceInCents: 3907651,
+        currentPriceInCents: 3907651,
+        targetPercent: 85,
+        createdAt: '2026-10-01T12:00:00Z',
+        updatedAt: '2026-10-01T12:00:00Z',
+      },
+    ];
+
+    const txsNovDec: Transaction[] = [
+      {
+        id: 'tx-nov-inc',
+        type: 'income',
+        description: 'Salário Nov',
+        amountInCents: 510000,
+        date: '2026-11-05',
+        categoryId: 'cat-salario',
+        accountOrCard: 'Conta Principal',
+        isInstallment: false,
+        createdAt: '2026-11-05T10:00:00Z',
+        updatedAt: '2026-11-05T10:00:00Z',
+      },
+      {
+        id: 'tx-nov-exp',
+        type: 'expense',
+        description: 'Gastos Nov',
+        amountInCents: 32838,
+        date: '2026-11-20',
+        categoryId: 'cat-outros',
+        accountOrCard: 'Cartão',
+        isInstallment: false,
+        createdAt: '2026-11-20T10:00:00Z',
+        updatedAt: '2026-11-20T10:00:00Z',
+      },
+      {
+        id: 'tx-dec-inc',
+        type: 'income',
+        description: 'Salário Dez',
+        amountInCents: 1020000,
+        date: '2026-12-05',
+        categoryId: 'cat-salario',
+        accountOrCard: 'Conta Principal',
+        isInstallment: false,
+        createdAt: '2026-12-05T10:00:00Z',
+        updatedAt: '2026-12-05T10:00:00Z',
+      },
+      {
+        id: 'tx-dec-exp',
+        type: 'expense',
+        description: 'Gastos Dez',
+        amountInCents: 32838,
+        date: '2026-12-20',
+        categoryId: 'cat-outros',
+        accountOrCard: 'Cartão',
+        isInstallment: false,
+        createdAt: '2026-12-20T10:00:00Z',
+        updatedAt: '2026-12-20T10:00:00Z',
+      },
+    ];
+
+    const wrapper = mount(HomeScreen, {
+      props: {
+        transactions: txsNovDec,
+        assets: assetsWithEmergency,
+        snapshots,
+        isPrivacyActive: false,
+      },
+    });
+
+    // Ativos = 46.561,39 (carteira) + 14.971,62 (caixa pós-snapshot) = 61.533,01
+    // Passivos = 328,38 -> Patrimônio Líquido = 61.204,63
+    expect(wrapper.find('[data-testid="kpi-net-worth-total"]').text()).toContain('61.204,63');
+    expect(wrapper.find('[data-testid="donut-asset-allocation"]').text()).toContain('61.533,01');
+
+    // Início (2026-12) = 51.335,00 | Variação no Mês = 61.204,63 - 51.335,00 = +9.869,63
+    const kpisText = wrapper.find('[data-testid="net-worth-historical-kpis"]').text();
+    expect(kpisText).toContain('51.335,00');
+    expect(kpisText).toContain('9.869,63');
+    expect(kpisText).toContain('Variação no Mês');
+
+    // Botão de Evolução não deve sobrescrever emitindo navigateToInvest
+    await wrapper.find('[data-testid="btn-home-goto-evolution"]').trigger('click');
+    expect(wrapper.emitted('navigateToEvolution')).toBeTruthy();
+    expect(wrapper.emitted('navigateToInvest')).toBeFalsy();
+  });
 });
+

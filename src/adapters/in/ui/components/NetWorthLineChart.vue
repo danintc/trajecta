@@ -15,6 +15,7 @@ import {
 } from '@/shared/constants/wealth-history';
 import type { MonthlySnapshot } from '@/core/domain/snapshot.entity';
 import type { CareerRecord } from '@/core/domain/career.entity';
+import type { Transaction } from '@/core/domain/transaction.entity';
 
 export type ChartDisplayMode = 'patrimonio' | 'rendimento';
 export type ChartVisualStyle = 'mountain' | 'bars' | 'annual';
@@ -43,6 +44,7 @@ export interface NetWorthLineChartProps {
   initialMode?: ChartDisplayMode;
   snapshots?: MonthlySnapshot[];
   careerRecords?: CareerRecord[];
+  transactions?: Transaction[];
 }
 
 const props = withDefaults(defineProps<NetWorthLineChartProps>(), {
@@ -52,6 +54,7 @@ const props = withDefaults(defineProps<NetWorthLineChartProps>(), {
   initialMode: 'patrimonio',
   snapshots: undefined,
   careerRecords: undefined,
+  transactions: undefined,
 });
 
 const emit = defineEmits<{
@@ -73,7 +76,21 @@ watch(
 );
 
 const currentBenchmark = computed(() => getBenchmark(selectedBenchmark.value));
-const userWealth = computed(() => deriveUserWealthHistory(props.snapshots, props.careerRecords));
+const userWealth = computed(() => {
+  const liveNetWorth =
+    props.snapshots !== undefined &&
+    props.transactions !== undefined &&
+    props.currentNetWorthInCents > 0
+      ? props.currentNetWorthInCents
+      : undefined;
+  return deriveUserWealthHistory(
+    props.snapshots,
+    props.careerRecords,
+    props.transactions,
+    new Date(),
+    liveNetWorth
+  );
+});
 
 const dataPoints = computed((): NetWorthPoint[] => {
   // Se selectedPeriod for fornecido e o perfil tiver histórico real (ex: 76 meses importados), usa a série do usuário
