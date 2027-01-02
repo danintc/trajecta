@@ -753,9 +753,6 @@ function handleDelete(id: string, description: string) {
                       </span>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5 text-xs text-[#71717A] mt-0.5">
-                      <span class="font-mono font-bold text-accent-yellow/90 bg-accent-yellow/10 px-1.5 py-0.2 rounded text-[10px] shrink-0">
-                        {{ format(new Date(`${tx.date}T12:00:00Z`), 'dd/MM') }}
-                      </span>
                       <span class="break-words">
                         {{ categoryMap.get(tx.categoryId)?.name || 'Geral' }} • {{ tx.accountOrCard }}
                       </span>
