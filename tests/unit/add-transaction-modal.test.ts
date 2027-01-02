@@ -304,9 +304,59 @@ describe('AddTransactionModal Component (Create & Edit)', () => {
     expect(amountInput?.className).toContain('max-w-full');
 
     expect(dateInput?.className).toContain('h-10');
+    expect(dateInput?.className).toContain('flex');
+    expect(dateInput?.className).toContain('items-center');
     expect(dateInput?.className).toContain('min-w-0');
     expect(dateInput?.className).toContain('max-w-full');
     expect(dateInput?.className).toContain('appearance-none');
     expect(dateInput?.className).toContain('text-left');
+  });
+
+  it('deve permitir selecionar qualquer quantidade de parcelas como 11x e gerar 11 lançamentos', async () => {
+    const wrapper = mount(AddTransactionModal, {
+      props: {
+        isOpen: true,
+      },
+      attachTo: document.body,
+    });
+
+    const descInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-description"]');
+    descInput!.value = 'Vivo';
+    descInput!.dispatchEvent(new Event('input'));
+
+    const amountInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-amount"]');
+    amountInput!.value = '440';
+    amountInput!.dispatchEvent(new Event('input'));
+
+    const installmentSwitch = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="switch-installment"]'
+    );
+    installmentSwitch!.checked = true;
+    installmentSwitch!.dispatchEvent(new Event('change'));
+    await wrapper.vm.$nextTick();
+
+    const selectInstallments = document.body.querySelector<HTMLSelectElement>(
+      '[data-testid="select-installment-count"]'
+    );
+    expect(selectInstallments).not.toBeNull();
+
+    const optionValues = Array.from(selectInstallments!.options).map((opt) => Number(opt.value));
+    expect(optionValues).toContain(7);
+    expect(optionValues).toContain(9);
+    expect(optionValues).toContain(11);
+    expect(optionValues).toContain(60);
+
+    selectInstallments!.value = '11';
+    selectInstallments!.dispatchEvent(new Event('change'));
+    await wrapper.vm.$nextTick();
+
+    const form = document.body.querySelector('form');
+    form!.dispatchEvent(new Event('submit'));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const allTxs = await db.transactions.toArray();
+    expect(allTxs).toHaveLength(11);
+    expect(allTxs.every((item) => item.isInstallment && item.totalInstallments === 11)).toBe(true);
+    expect(allTxs.reduce((acc, item) => acc + item.amountInCents, 0)).toBe(44000);
   });
 });

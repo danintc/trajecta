@@ -59,7 +59,7 @@ onUnmounted(() => {
   }
 });
 
-const BASE_INSTALLMENT_OPTIONS = [2, 3, 4, 5, 6, 8, 10, 12, 18, 24, 36, 48];
+const BASE_INSTALLMENT_OPTIONS = Array.from({ length: 59 }, (_, index) => index + 2);
 
 const installmentOptions = computed(() => {
   if (
@@ -478,7 +478,7 @@ async function handleSubmit() {
                     v-model="date"
                     type="date"
                     data-testid="input-date"
-                    class="block w-full min-w-0 max-w-full h-10 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-2.5 sm:px-3 text-xs text-white font-mono outline-none transition appearance-none box-border text-left"
+                    class="flex items-center w-full min-w-0 max-w-full h-10 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 text-xs text-white font-mono outline-none transition appearance-none box-border text-left"
                   />
                 </div>
               </div>
