@@ -144,4 +144,169 @@ describe('AddTransactionModal Component (Create & Edit)', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(document.body.textContent).toContain('O valor total deve ser um número válido.');
   });
+
+  it('deve exibir o campo de parcelamento na edição de despesa e converter lançamento à vista em parcelado', async () => {
+    const tx: Transaction = {
+      id: 'tx-edit-convert',
+      type: 'expense',
+      description: 'Vivo',
+      amountInCents: 12000,
+      date: '2027-01-04',
+      categoryId: 'cat-alimentacao',
+      accountOrCard: 'Cartão Nubank',
+      isInstallment: false,
+      createdAt: '2027-01-04T12:00:00Z',
+      updatedAt: '2027-01-04T12:00:00Z',
+    };
+
+    await db.transactions.add(tx);
+
+    const wrapper = mount(AddTransactionModal, {
+      props: {
+        isOpen: true,
+        transactionToEdit: tx,
+      },
+      attachTo: document.body,
+    });
+
+    const installmentSwitch = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="switch-installment"]'
+    );
+    expect(installmentSwitch).not.toBeNull();
+    expect(installmentSwitch!.checked).toBe(false);
+
+    // Ativa parcelamento em 3x
+    installmentSwitch!.checked = true;
+    installmentSwitch!.dispatchEvent(new Event('change'));
+    await wrapper.vm.$nextTick();
+
+    const selectInstallments = document.body.querySelector<HTMLSelectElement>(
+      '[data-testid="select-installment-count"]'
+    );
+    expect(selectInstallments).not.toBeNull();
+    expect(selectInstallments!.value).toBe('3');
+
+    const form = document.body.querySelector('form');
+    form!.dispatchEvent(new Event('submit'));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const allTxs = await db.transactions.toArray();
+    expect(allTxs).toHaveLength(3);
+    expect(allTxs.every((item) => item.isInstallment && item.totalInstallments === 3)).toBe(true);
+    expect(allTxs.reduce((acc, item) => acc + item.amountInCents, 0)).toBe(12000);
+    expect(new Set(allTxs.map((item) => item.installmentGroupId)).size).toBe(1);
+  });
+
+  it('deve pré-preencher o parcelamento ao editar uma série existente e remover parcelas excedentes ao desmarcar', async () => {
+    const groupTxs: Transaction[] = [
+      {
+        id: 'tx-grp-1',
+        type: 'expense',
+        description: 'Curso Online',
+        amountInCents: 10000,
+        date: '2027-01-04',
+        categoryId: 'cat-educacao',
+        accountOrCard: 'Cartão Nubank',
+        isInstallment: true,
+        installmentGroupId: 'grp-curso',
+        currentInstallment: 1,
+        totalInstallments: 3,
+        originalPurchaseDate: '2027-01-04',
+        createdAt: '2027-01-04T12:00:00Z',
+        updatedAt: '2027-01-04T12:00:00Z',
+      },
+      {
+        id: 'tx-grp-2',
+        type: 'expense',
+        description: 'Curso Online',
+        amountInCents: 10000,
+        date: '2027-02-04',
+        categoryId: 'cat-educacao',
+        accountOrCard: 'Cartão Nubank',
+        isInstallment: true,
+        installmentGroupId: 'grp-curso',
+        currentInstallment: 2,
+        totalInstallments: 3,
+        originalPurchaseDate: '2027-01-04',
+        createdAt: '2027-01-04T12:00:00Z',
+        updatedAt: '2027-01-04T12:00:00Z',
+      },
+      {
+        id: 'tx-grp-3',
+        type: 'expense',
+        description: 'Curso Online',
+        amountInCents: 10000,
+        date: '2027-03-04',
+        categoryId: 'cat-educacao',
+        accountOrCard: 'Cartão Nubank',
+        isInstallment: true,
+        installmentGroupId: 'grp-curso',
+        currentInstallment: 3,
+        totalInstallments: 3,
+        originalPurchaseDate: '2027-01-04',
+        createdAt: '2027-01-04T12:00:00Z',
+        updatedAt: '2027-01-04T12:00:00Z',
+      },
+    ];
+
+    await db.transactions.bulkAdd(groupTxs);
+
+    const wrapper = mount(AddTransactionModal, {
+      props: {
+        isOpen: true,
+        transactionToEdit: groupTxs[1],
+      },
+      attachTo: document.body,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await wrapper.vm.$nextTick();
+
+    const installmentSwitch = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="switch-installment"]'
+    );
+    const amountInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-amount"]');
+    const dateInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-date"]');
+
+    expect(installmentSwitch?.checked).toBe(true);
+    expect(amountInput?.value).toBe('300,00');
+    expect(dateInput?.value).toBe('2027-01-04');
+
+    // Desmarca parcelamento para converter de volta em lançamento único
+    installmentSwitch!.checked = false;
+    installmentSwitch!.dispatchEvent(new Event('change'));
+    await wrapper.vm.$nextTick();
+
+    const form = document.body.querySelector('form');
+    form!.dispatchEvent(new Event('submit'));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    const remaining = await db.transactions.toArray();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].isInstallment).toBe(false);
+    expect(remaining[0].amountInCents).toBe(30000);
+    expect(remaining[0].installmentGroupId).toBeUndefined();
+  });
+
+  it('deve aplicar classes de contenção e alinhamento consistentes nos campos de valor e data', () => {
+    mount(AddTransactionModal, {
+      props: {
+        isOpen: true,
+      },
+      attachTo: document.body,
+    });
+
+    const amountInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-amount"]');
+    const dateInput = document.body.querySelector<HTMLInputElement>('[data-testid="input-date"]');
+
+    expect(amountInput?.className).toContain('h-10');
+    expect(amountInput?.className).toContain('min-w-0');
+    expect(amountInput?.className).toContain('max-w-full');
+
+    expect(dateInput?.className).toContain('h-10');
+    expect(dateInput?.className).toContain('min-w-0');
+    expect(dateInput?.className).toContain('max-w-full');
+    expect(dateInput?.className).toContain('appearance-none');
+    expect(dateInput?.className).toContain('text-left');
+  });
 });

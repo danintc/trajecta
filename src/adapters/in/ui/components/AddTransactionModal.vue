@@ -59,6 +59,18 @@ onUnmounted(() => {
   }
 });
 
+const BASE_INSTALLMENT_OPTIONS = [2, 3, 4, 5, 6, 8, 10, 12, 18, 24, 36, 48];
+
+const installmentOptions = computed(() => {
+  if (
+    installmentTotal.value >= 2 &&
+    !BASE_INSTALLMENT_OPTIONS.includes(installmentTotal.value)
+  ) {
+    return [...BASE_INSTALLMENT_OPTIONS, installmentTotal.value].sort((a, b) => a - b);
+  }
+  return BASE_INSTALLMENT_OPTIONS;
+});
+
 // Reset / prefill form when modal opens or transactionToEdit changes
 watch(
   () => [props.isOpen, props.transactionToEdit] as const,
@@ -72,7 +84,33 @@ watch(
         categoryId.value = tx.categoryId;
         accountOrCard.value = tx.accountOrCard;
         date.value = tx.date;
-        isInstallment.value = false;
+        isInstallment.value = tx.type === 'expense' && Boolean(tx.isInstallment);
+        installmentTotal.value =
+          tx.totalInstallments && tx.totalInstallments >= 2 ? tx.totalInstallments : 3;
+
+        if (tx.type === 'expense' && tx.isInstallment && tx.installmentGroupId) {
+          const targetTxId = tx.id;
+          const groupId = tx.installmentGroupId;
+          void db.transactions
+            .where('installmentGroupId')
+            .equals(groupId)
+            .toArray()
+            .then((groupTxs) => {
+              if (!props.isOpen || props.transactionToEdit?.id !== targetTxId) return;
+              if (groupTxs.length > 1) {
+                const sorted = [...groupTxs].sort(
+                  (a, b) => (a.currentInstallment ?? 0) - (b.currentInstallment ?? 0)
+                );
+                const totalCents = sorted.reduce((sum, item) => sum + item.amountInCents, 0);
+                amountStr.value = (totalCents / 100).toFixed(2).replace('.', ',');
+                date.value = tx.originalPurchaseDate || sorted[0].date;
+                installmentTotal.value =
+                  tx.totalInstallments && tx.totalInstallments >= 2
+                    ? tx.totalInstallments
+                    : sorted.length;
+              }
+            });
+        }
       } else {
         type.value = 'expense';
         description.value = '';
@@ -172,27 +210,80 @@ async function handleSubmit() {
     const now = new Date().toISOString();
 
     if (props.transactionToEdit) {
-      const updatedTx: Transaction = {
-        ...props.transactionToEdit,
-        type: type.value,
-        description: description.value.trim(),
-        amountInCents,
-        date: date.value,
-        categoryId: categoryId.value,
-        accountOrCard: accountOrCard.value.trim(),
-        updatedAt: now,
-      };
-      await db.transactions.update(props.transactionToEdit.id, {
-        type: updatedTx.type,
-        description: updatedTx.description,
-        amountInCents: updatedTx.amountInCents,
-        date: updatedTx.date,
-        categoryId: updatedTx.categoryId,
-        accountOrCard: updatedTx.accountOrCard,
-        updatedAt: now,
-      });
-      await cloudSyncService.upsertTransactions([updatedTx]);
-    } else if (isInstallment.value && schedulePreview.value) {
+      const editingTx = props.transactionToEdit;
+      const existingGroupTxs = editingTx.installmentGroupId
+        ? (
+            await db.transactions
+              .where('installmentGroupId')
+              .equals(editingTx.installmentGroupId)
+              .toArray()
+          ).sort((a, b) => (a.currentInstallment ?? 0) - (b.currentInstallment ?? 0))
+        : [];
+
+      if (type.value === 'expense' && isInstallment.value && schedulePreview.value) {
+        const groupId =
+          editingTx.installmentGroupId ||
+          `grp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const reusableIds =
+          existingGroupTxs.length > 0 ? existingGroupTxs.map((t) => t.id) : [editingTx.id];
+
+        const transactions: Transaction[] = schedulePreview.value.map((item, idx) => ({
+          id: reusableIds[idx] ?? `tx-${Date.now()}-${item.currentInstallment}`,
+          type: type.value,
+          description: description.value.trim(),
+          amountInCents: item.amountInCents,
+          date: item.date,
+          categoryId: categoryId.value,
+          accountOrCard: accountOrCard.value.trim(),
+          isInstallment: true,
+          installmentGroupId: groupId,
+          currentInstallment: item.currentInstallment,
+          totalInstallments: item.totalInstallments,
+          originalPurchaseDate: date.value,
+          createdAt: existingGroupTxs[idx]?.createdAt ?? editingTx.createdAt,
+          updatedAt: now,
+        }));
+
+        const idsToDelete = reusableIds.slice(transactions.length);
+        if (idsToDelete.length > 0) {
+          await db.transactions.bulkDelete(idsToDelete);
+          await Promise.all(idsToDelete.map((id) => cloudSyncService.deleteTransaction(id)));
+        }
+
+        await db.transactions.bulkPut(transactions);
+        await cloudSyncService.upsertTransactions(transactions);
+      } else {
+        const updatedTx: Transaction = {
+          ...editingTx,
+          type: type.value,
+          description: description.value.trim(),
+          amountInCents,
+          date: date.value,
+          categoryId: categoryId.value,
+          accountOrCard: accountOrCard.value.trim(),
+          isInstallment: false,
+          installmentGroupId: undefined,
+          currentInstallment: undefined,
+          totalInstallments: undefined,
+          originalPurchaseDate: undefined,
+          updatedAt: now,
+        };
+
+        const siblingIdsToDelete = existingGroupTxs
+          .filter((t) => t.id !== editingTx.id)
+          .map((t) => t.id);
+
+        if (siblingIdsToDelete.length > 0) {
+          await db.transactions.bulkDelete(siblingIdsToDelete);
+          await Promise.all(
+            siblingIdsToDelete.map((id) => cloudSyncService.deleteTransaction(id))
+          );
+        }
+
+        await db.transactions.put(updatedTx);
+        await cloudSyncService.upsertTransactions([updatedTx]);
+      }
+    } else if (type.value === 'expense' && isInstallment.value && schedulePreview.value) {
       const groupId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const transactions: Transaction[] = schedulePreview.value.map((item) => ({
         id: `tx-${Date.now()}-${item.currentInstallment}`,
@@ -288,7 +379,7 @@ async function handleSubmit() {
           </div>
 
           <!-- Formulário Estático e Bem Distribuído -->
-          <form class="p-4 sm:p-5 space-y-3.5 overflow-hidden flex flex-col flex-1" @submit.prevent="handleSubmit">
+          <form class="p-4 sm:p-5 space-y-3.5 overflow-y-auto min-h-0 custom-scrollbar flex flex-col flex-1" @submit.prevent="handleSubmit">
             <div
               v-if="errorMessage"
               class="p-2.5 rounded-xl bg-finance-neg/10 border border-finance-neg/30 text-finance-neg text-xs font-medium shrink-0"
@@ -324,6 +415,7 @@ async function handleSubmit() {
                 @click="
                   type = 'income';
                   categoryId = 'cat-salario';
+                  isInstallment = false;
                 "
               >
                 Receita
@@ -339,6 +431,7 @@ async function handleSubmit() {
                 @click="
                   type = 'investment_deposit';
                   categoryId = 'cat-invest-geral';
+                  isInstallment = false;
                 "
               >
                 Aporte
@@ -356,12 +449,12 @@ async function handleSubmit() {
                   type="text"
                   data-testid="input-description"
                   placeholder="Ex: Supermercado"
-                  class="w-full h-9 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 text-xs text-white outline-none transition"
+                  class="block w-full min-w-0 max-w-full h-10 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 text-xs text-white outline-none transition box-border"
                 />
               </div>
 
-              <div class="grid grid-cols-12 gap-2.5">
-                <div class="col-span-7">
+              <div class="grid grid-cols-2 gap-2.5 items-end">
+                <div class="min-w-0">
                   <label class="block text-[11px] font-semibold text-[#A1A1AA] mb-1">
                     Valor Total (R$)
                   </label>
@@ -371,13 +464,13 @@ async function handleSubmit() {
                     inputmode="decimal"
                     data-testid="input-amount"
                     placeholder="0,00"
-                    class="w-full h-9 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 text-xs text-white font-mono font-bold outline-none transition"
+                    class="block w-full min-w-0 max-w-full h-10 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-3 text-xs text-white font-mono font-bold outline-none transition box-border"
                     @input="handleAmountInput"
                   />
                 </div>
 
                 <!-- Campo de Data Minimalista -->
-                <div class="col-span-5">
+                <div class="min-w-0">
                   <label class="block text-[11px] font-semibold text-[#A1A1AA] mb-1">
                     Data
                   </label>
@@ -385,7 +478,7 @@ async function handleSubmit() {
                     v-model="date"
                     type="date"
                     data-testid="input-date"
-                    class="w-full h-9 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-2.5 text-[11px] text-white font-mono outline-none transition"
+                    class="block w-full min-w-0 max-w-full h-10 bg-background border border-border-subtle focus:border-accent-yellow rounded-xl px-2.5 sm:px-3 text-xs text-white font-mono outline-none transition appearance-none box-border text-left"
                   />
                 </div>
               </div>
@@ -446,9 +539,9 @@ async function handleSubmit() {
               </div>
             </div>
 
-            <!-- Linha 4: Compra Parcelada Compacta (apenas para despesa nova) -->
+            <!-- Linha 4: Compra Parcelada Compacta (criação e edição de despesas) -->
             <div
-              v-if="type === 'expense' && !isEditing"
+              v-if="type === 'expense'"
               class="border border-border-subtle bg-background/60 rounded-xl p-2.5 space-y-2 shrink-0"
             >
               <div class="flex items-center justify-between gap-2">
@@ -470,7 +563,7 @@ async function handleSubmit() {
                     class="bg-surface border border-border-subtle text-white px-2 py-1 rounded-lg text-xs font-mono font-bold outline-none"
                   >
                     <option
-                      v-for="n in [2, 3, 4, 5, 6, 8, 10, 12, 18, 24, 36, 48]"
+                      v-for="n in installmentOptions"
                       :key="n"
                       :value="n"
                     >
