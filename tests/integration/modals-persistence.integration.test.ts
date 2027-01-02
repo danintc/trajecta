@@ -47,6 +47,7 @@ describe('Modals Persistence Integration (AddAssetModal & AddCareerModal -> Dexi
     expect(saved.totalQuantity).toBe(200);
     expect(saved.averagePriceInCents).toBe(3500);
     expect(saved.currentPriceInCents).toBe(4000);
+    expect(saved.priceSource).toBe('manual');
     expect(cloudSyncService.upsertAsset).toHaveBeenCalledTimes(2);
   });
 

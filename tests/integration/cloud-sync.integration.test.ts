@@ -150,4 +150,131 @@ describe('cloudSyncService (Dexie <-> Supabase Integration)', () => {
     expect(upsertedRows['career_records'][0].change_reason).toBe('transicao_empresa');
     expect(upsertedRows['career_records'][0].user_id).toBe('user-123');
   });
+
+  it('deve preservar edição local mais recente de ativo durante pullFromCloudToLocal e reenviar para a nuvem', async () => {
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'user-123' } } as any },
+      error: null,
+    });
+
+    await db.assets.add({
+      id: 'asset-manual-1',
+      tickerOrName: 'Reserva em Dólar',
+      assetClass: 'renda_fixa',
+      institution: 'XP Investimentos',
+      totalQuantity: 1,
+      averagePriceInCents: 1000000,
+      currentPriceInCents: 2250000,
+      priceSource: 'manual',
+      targetPercent: 30,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2027-01-02T05:30:00.000Z',
+    });
+
+    const upsertedAssets: any[] = [];
+    vi.spyOn(supabase, 'from').mockImplementation(((table: string) => {
+      if (table === 'assets') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                {
+                  id: 'asset-manual-1',
+                  user_id: 'user-123',
+                  ticker_or_name: 'Reserva em Dólar',
+                  asset_class: 'renda_fixa',
+                  institution: 'XP Investimentos',
+                  total_quantity: 1,
+                  average_price_in_cents: 878078,
+                  current_price_in_cents: 1482039,
+                  target_percent: 30,
+                  created_at: '2026-01-01T00:00:00.000Z',
+                  updated_at: '2026-10-21T00:00:00.000Z',
+                },
+              ],
+              error: null,
+            }),
+          }),
+          upsert: async (row: any) => {
+            upsertedAssets.push(row);
+            return { error: null };
+          },
+        };
+      }
+      return {
+        select: () => ({
+          eq: async () => ({ data: [], error: null }),
+        }),
+      };
+    }) as any);
+
+    const synced = await cloudSyncService.pullFromCloudToLocal();
+    expect(synced).toBe(true);
+
+    const saved = await db.assets.get('asset-manual-1');
+    expect(saved?.currentPriceInCents).toBe(2250000);
+    expect(saved?.priceSource).toBe('manual');
+    expect(upsertedAssets).toHaveLength(1);
+    expect(upsertedAssets[0].current_price_in_cents).toBe(2250000);
+  });
+
+  it('deve preservar priceSource manual do Dexie mesmo se o localStorage tiver sido limpo', async () => {
+    localStorage.clear();
+    vi.spyOn(supabase.auth, 'getSession').mockResolvedValue({
+      data: { session: { user: { id: 'user-123' } } as any },
+      error: null,
+    });
+
+    await db.assets.add({
+      id: 'asset-usdc',
+      tickerOrName: 'USDC',
+      assetClass: 'cripto',
+      institution: 'XP Investimentos',
+      totalQuantity: 1,
+      averagePriceInCents: 64497,
+      currentPriceInCents: 64497,
+      priceSource: 'manual',
+      targetPercent: 10,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-10-21T00:00:00.000Z',
+    });
+
+    vi.spyOn(supabase, 'from').mockImplementation(((table: string) => {
+      if (table === 'assets') {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                {
+                  id: 'asset-usdc',
+                  user_id: 'user-123',
+                  ticker_or_name: 'USDC',
+                  asset_class: 'cripto',
+                  institution: 'XP Investimentos',
+                  total_quantity: 1,
+                  average_price_in_cents: 64497,
+                  current_price_in_cents: 64497,
+                  target_percent: 10,
+                  created_at: '2026-01-01T00:00:00.000Z',
+                  updated_at: '2027-01-02T00:00:00.000Z',
+                },
+              ],
+              error: null,
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          eq: async () => ({ data: [], error: null }),
+        }),
+      };
+    }) as any);
+
+    await cloudSyncService.pullFromCloudToLocal();
+
+    const saved = await db.assets.get('asset-usdc');
+    expect(saved?.priceSource).toBe('manual');
+    expect(saved?.currentPriceInCents).toBe(64497);
+  });
 });

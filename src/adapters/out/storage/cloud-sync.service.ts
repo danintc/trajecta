@@ -4,7 +4,10 @@ import { Transaction } from '@/core/domain/transaction.entity';
 import { Asset } from '@/core/domain/asset.entity';
 import { CareerRecord, CareerChangeReason } from '@/core/domain/career.entity';
 import { MonthlySnapshot } from '@/core/domain/snapshot.entity';
-import { hydrateAssetWithPriceMeta } from '@/shared/utils/market-quotes';
+import {
+  hydrateAssetWithPriceMeta,
+  saveAssetPriceMeta,
+} from '@/shared/utils/market-quotes';
 
 interface SupabaseSnapshotRow {
   year_month: string;
@@ -147,8 +150,8 @@ function mapAssetToRow(asset: Asset, userId: string): SupabaseAssetRow {
     asset_class: asset.assetClass,
     institution: asset.institution || 'Outras Corretoras',
     total_quantity: Number(asset.totalQuantity),
-    average_price_in_cents: asset.averagePriceInCents,
-    current_price_in_cents: asset.currentPriceInCents,
+    average_price_in_cents: Math.round(Number(asset.averagePriceInCents) || 0),
+    current_price_in_cents: Math.round(Number(asset.currentPriceInCents) || 0),
     target_percent: Number(asset.targetPercent),
     created_at: asset.createdAt,
     updated_at: asset.updatedAt,
@@ -271,8 +274,10 @@ export const cloudSyncService = {
           }
         }
 
-        await db.transactions.clear();
-        await db.transactions.bulkPut(Array.from(uniqueTxMap.values()));
+        await db.transaction('rw', db.transactions, async () => {
+          await db.transactions.clear();
+          await db.transactions.bulkPut(Array.from(uniqueTxMap.values()));
+        });
 
         if (duplicateTxIds.length > 0) {
           try {
@@ -289,7 +294,49 @@ export const cloudSyncService = {
       }
 
       if (cloudAssets.length > 0) {
-        const mappedAssets = cloudAssets.map(mapRowToAsset);
+        const existingLocalAssets = await db.assets.toArray();
+        const localAssetById = new Map<string, Asset>(
+          existingLocalAssets.map((a) => [a.id, a])
+        );
+
+        const mappedAssets = cloudAssets.map((row) => {
+          const cloudAsset = mapRowToAsset(row);
+          const localAsset = localAssetById.get(cloudAsset.id);
+          if (!localAsset) return cloudAsset;
+
+          const localUpdatedMs = Date.parse(localAsset.updatedAt || '');
+          const cloudUpdatedMs = Date.parse(cloudAsset.updatedAt || '');
+          const hasNewerLocalEdit =
+            Number.isFinite(localUpdatedMs) &&
+            (!Number.isFinite(cloudUpdatedMs) || localUpdatedMs > cloudUpdatedMs);
+
+          if (hasNewerLocalEdit) {
+            return localAsset;
+          }
+
+          // Preserva metadados locais de origem da cotação (manual vs api) se localStorage foi limpo
+          if (!cloudAsset.priceSource && localAsset.priceSource) {
+            saveAssetPriceMeta(cloudAsset.id, {
+              priceSource: localAsset.priceSource,
+              priceSourceProvider: localAsset.priceSourceProvider,
+              priceUpdatedAt: localAsset.priceUpdatedAt,
+            });
+            return {
+              ...cloudAsset,
+              priceSource: localAsset.priceSource,
+              priceSourceProvider: localAsset.priceSourceProvider,
+              priceUpdatedAt: localAsset.priceUpdatedAt,
+            };
+          }
+
+          return cloudAsset;
+        });
+
+        const assetsNeedingCloudPush = mappedAssets.filter((asset) => {
+          const localAsset = localAssetById.get(asset.id);
+          return localAsset && asset === localAsset;
+        });
+
         const uniqueAssetMap = new Map<string, Asset>();
         const duplicateAssetIds: string[] = [];
 
@@ -303,8 +350,18 @@ export const cloudSyncService = {
           }
         }
 
-        await db.assets.clear();
-        await db.assets.bulkPut(Array.from(uniqueAssetMap.values()));
+        await db.transaction('rw', db.assets, async () => {
+          await db.assets.clear();
+          await db.assets.bulkPut(Array.from(uniqueAssetMap.values()));
+        });
+
+        if (assetsNeedingCloudPush.length > 0) {
+          try {
+            await Promise.all(assetsNeedingCloudPush.map((a) => this.upsertAsset(a)));
+          } catch {
+            // Mantém edição local segura para próxima sincronização
+          }
+        }
 
         if (duplicateAssetIds.length > 0) {
           try {
@@ -335,8 +392,10 @@ export const cloudSyncService = {
           }
         }
 
-        await db.careerRecords.clear();
-        await db.careerRecords.bulkPut(Array.from(uniqueCareerMap.values()));
+        await db.transaction('rw', db.careerRecords, async () => {
+          await db.careerRecords.clear();
+          await db.careerRecords.bulkPut(Array.from(uniqueCareerMap.values()));
+        });
 
         if (duplicateCareerIds.length > 0) {
           try {
@@ -359,8 +418,10 @@ export const cloudSyncService = {
         if (!snapRes.error && Array.isArray(snapRes.data)) {
           const validSnaps = (snapRes.data as SupabaseSnapshotRow[]).filter((r) => Boolean(r.year_month));
           if (validSnaps.length > 0) {
-            await db.snapshots.clear();
-            await db.snapshots.bulkPut(validSnaps.map(mapRowToSnapshot));
+            await db.transaction('rw', db.snapshots, async () => {
+              await db.snapshots.clear();
+              await db.snapshots.bulkPut(validSnaps.map(mapRowToSnapshot));
+            });
           }
         }
       } catch {

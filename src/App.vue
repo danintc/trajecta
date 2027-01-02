@@ -212,53 +212,70 @@ async function refreshLiveAssetQuotes(force = false) {
   }
 }
 
+let activeSyncPromise: Promise<void> | null = null;
+
 async function syncAndLoadWorkspace() {
-  isSyncingCloud.value = true;
-  try {
-    if (currentUser.value) {
-      const activeUserId = currentUser.value.id;
-      const previousUserId =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem(ACTIVE_USER_STORAGE_KEY)
-          : null;
+  if (activeSyncPromise) {
+    return activeSyncPromise;
+  }
 
-      // Isolamento Multi-Usuário: limpa cache local caso troque de conta ou venha do modo visitante
-      if (previousUserId !== activeUserId) {
-        await clearTestDatabase();
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem(ACTIVE_USER_STORAGE_KEY, activeUserId);
-        }
-      }
-
-      await cloudSyncService.pullFromCloudToLocal();
-
-      // Apenas para o perfil titular do Daniel: garante que 100% dos dados das duas planilhas estejam importados
-      if (isOwnerProfile.value) {
-        const snapshotCount = await db.snapshots.count();
-        const syncedVersionUser =
+  activeSyncPromise = (async () => {
+    isSyncingCloud.value = true;
+    try {
+      if (currentUser.value) {
+        const activeUserId = currentUser.value.id;
+        const previousUserId =
           typeof localStorage !== 'undefined'
-            ? localStorage.getItem(OWNER_SYNC_VERSION_KEY)
+            ? localStorage.getItem(ACTIVE_USER_STORAGE_KEY)
             : null;
-        if (snapshotCount < 76 || syncedVersionUser !== activeUserId) {
-          const parsed = await parseGoogleSheetByUrlOrPreset('both_sheets');
-          await commitUniversalImport(parsed, { replaceExistingData: true });
+
+        // Isolamento Multi-Usuário: limpa cache local caso troque de conta ou venha do modo visitante
+        if (previousUserId !== activeUserId) {
+          await clearTestDatabase();
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(ACTIVE_USER_STORAGE_KEY, activeUserId);
+          }
+        }
+
+        await cloudSyncService.pullFromCloudToLocal();
+
+        // Apenas para o perfil titular do Daniel em primeiro acesso (base totalmente vazia):
+        // nunca sobrescreve ativos, transações ou carreira já existentes na nuvem/local.
+        if (isOwnerProfile.value) {
+          const [assetCount, txCount, careerCount, snapshotCount] = await Promise.all([
+            db.assets.count(),
+            db.transactions.count(),
+            db.careerRecords.count(),
+            db.snapshots.count(),
+          ]);
+          const isWorkspaceEmpty =
+            assetCount === 0 && txCount === 0 && careerCount === 0 && snapshotCount === 0;
+
+          if (isWorkspaceEmpty) {
+            const parsed = await parseGoogleSheetByUrlOrPreset('both_sheets');
+            await commitUniversalImport(parsed, { replaceExistingData: false });
+          }
+
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(OWNER_SYNC_VERSION_KEY, activeUserId);
           }
         }
+      } else {
+        const localCount = await db.transactions.count();
+        if (localCount === 0) {
+          await seedPopulatedDatabase();
+        }
       }
-    } else {
-      const localCount = await db.transactions.count();
-      if (localCount === 0) {
-        await seedPopulatedDatabase();
-      }
-    }
 
-    await loadDatabaseData();
-    void refreshLiveAssetQuotes(false);
-  } finally {
-    isSyncingCloud.value = false;
-  }
+      await loadDatabaseData();
+      void refreshLiveAssetQuotes(false);
+    } finally {
+      isSyncingCloud.value = false;
+      activeSyncPromise = null;
+    }
+  })();
+
+  return activeSyncPromise;
 }
 
 // Bloqueia o zoom de pinça (pinch-to-zoom) para experiência de app nativo mobile

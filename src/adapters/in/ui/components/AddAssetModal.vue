@@ -209,6 +209,9 @@ async function handleSubmit() {
           totalQuantity: newQty,
           averagePriceInCents: newAvgPrice,
           currentPriceInCents: priceInCents,
+          priceSource: 'manual',
+          priceSourceProvider: undefined,
+          priceUpdatedAt: now,
           targetPercent: targetPercent || existing.targetPercent,
           updatedAt: now,
         };
@@ -217,8 +220,16 @@ async function handleSubmit() {
           totalQuantity: updatedAsset.totalQuantity,
           averagePriceInCents: updatedAsset.averagePriceInCents,
           currentPriceInCents: updatedAsset.currentPriceInCents,
+          priceSource: 'manual',
+          priceSourceProvider: undefined,
+          priceUpdatedAt: now,
           targetPercent: updatedAsset.targetPercent,
           updatedAt: now,
+        });
+        saveAssetPriceMeta(updatedAsset.id, {
+          priceSource: 'manual',
+          priceSourceProvider: undefined,
+          priceUpdatedAt: now,
         });
         await cloudSyncService.upsertAsset(updatedAsset);
       } else {
@@ -230,11 +241,18 @@ async function handleSubmit() {
           totalQuantity: qty,
           averagePriceInCents: priceInCents,
           currentPriceInCents: priceInCents,
+          priceSource: 'manual',
+          priceUpdatedAt: now,
           targetPercent,
           createdAt: now,
           updatedAt: now,
         };
         await db.assets.add(newAsset);
+        saveAssetPriceMeta(newAsset.id, {
+          priceSource: 'manual',
+          priceSourceProvider: undefined,
+          priceUpdatedAt: now,
+        });
         await cloudSyncService.upsertAsset(newAsset);
       }
     }
