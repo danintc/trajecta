@@ -116,4 +116,73 @@ describe('Modals Persistence Integration (AddAssetModal & AddCareerModal -> Dexi
     await wrapper.find('[data-testid="btn-career-company-other"]').trigger('click');
     expect((companyInput.element as HTMLInputElement).value).toBe('');
   });
+
+  it('deve exibir status Automático (API) vs Manual na cotação atual do AddAssetModal, alternar para Manual ao editar e permitir buscar cotação via API', async () => {
+    const asset = {
+      id: 'asset-pssa3',
+      tickerOrName: 'PSSA3',
+      assetClass: 'acoes_br' as const,
+      institution: 'XP Investimentos',
+      totalQuantity: 100,
+      averagePriceInCents: 2208,
+      currentPriceInCents: 4475,
+      priceSource: 'api' as const,
+      priceSourceProvider: 'Yahoo Finance',
+      priceUpdatedAt: '2027-01-02T02:00:00.000Z',
+      targetPercent: 20,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    await db.assets.add(asset);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          quotes: {
+            'PSSA3.SA': {
+              symbol: 'PSSA3.SA',
+              price: 52.4,
+              currency: 'BRL',
+              provider: 'Yahoo Finance',
+              updatedAt: '2027-01-02T02:05:00.000Z',
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const wrapper = mount(AddAssetModal, {
+      props: { isOpen: true, assetToEdit: asset },
+      global: { stubs: { Teleport: true } },
+    });
+    await flushPromises();
+
+    // Inicia mostrando Automático (API • Yahoo Finance)
+    expect(wrapper.find('[data-testid="badge-price-source"]').text()).toContain('Automático (API');
+    expect(wrapper.find('[data-testid="badge-price-source"]').text()).toContain('Yahoo Finance');
+
+    // Ao digitar manualmente na cotação, muda imediatamente para Manual
+    await wrapper.find('[data-testid="input-asset-current-price"]').setValue('48,00');
+    expect(wrapper.find('[data-testid="badge-price-source"]').text()).toContain('Manual');
+
+    // Ao clicar em "Usar API", busca cotação real (52,40) e volta para Automático (API)
+    await wrapper.find('[data-testid="btn-fetch-asset-quote"]').trigger('click');
+    await flushPromises();
+
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(
+      (wrapper.find('[data-testid="input-asset-current-price"]').element as HTMLInputElement).value
+    ).toBe('52,40');
+    expect(wrapper.find('[data-testid="badge-price-source"]').text()).toContain('Automático (API');
+
+    // Ao salvar, persiste o novo preço e a origem 'api'
+    await wrapper.find('form').trigger('submit.prevent');
+    await flushPromises();
+
+    const saved = await db.assets.get('asset-pssa3');
+    expect(saved?.currentPriceInCents).toBe(5240);
+    expect(saved?.priceSource).toBe('api');
+    expect(saved?.priceSourceProvider).toBe('Yahoo Finance');
+  });
 });

@@ -21,6 +21,8 @@ export interface AssetOrder {
   date: string;                // YYYY-MM-DD
 }
 
+export type AssetPriceSource = 'api' | 'manual';
+
 export interface Asset {
   id: string;
   tickerOrName: string;
@@ -28,7 +30,10 @@ export interface Asset {
   institution: string;
   totalQuantity: number;
   averagePriceInCents: number; // Média ponderada acumulada
-  currentPriceInCents: number; // Cotação manual atual
+  currentPriceInCents: number; // Cotação atual (automática via API ou manual)
+  priceSource?: AssetPriceSource; // 'api' = automática via API, 'manual' = informada manualmente
+  priceSourceProvider?: string;   // Ex: 'Yahoo Finance', 'Brapi (B3)', 'AwesomeAPI', 'Binance'
+  priceUpdatedAt?: string;        // ISO timestamp da última atualização da cotação
   targetPercent: number;       // Meta percentual (Ex: 20%)
   dueDate?: string;            // Vencimento (Renda Fixa)
   indexer?: string;            // Ex: "100% CDI", "IPCA + 6.2%"

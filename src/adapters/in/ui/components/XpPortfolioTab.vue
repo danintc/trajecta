@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import { Asset } from '@/core/domain/asset.entity';
+import { Asset, type AssetPriceSource } from '@/core/domain/asset.entity';
 import { formatCentsToBrl } from '@/shared/utils/currency';
+import { formatQuoteUpdatedTime } from '@/shared/utils/market-quotes';
 import {
   onExpandBeforeEnter,
   onExpandEnter,
@@ -31,6 +32,9 @@ export interface PortfolioAssetItem {
   qty: number;
   pm: string;
   current: string;
+  priceSource?: AssetPriceSource;
+  priceSourceProvider?: string;
+  priceUpdatedAt?: string;
   total: number;
   portfolioPercent: number;
   profitCents: number;
@@ -408,6 +412,9 @@ function mapAssetToPortfolioItem(a: Asset, portfolioTotalCents: number): Portfol
     qty: a.totalQuantity,
     pm: formatCentsToBrl(a.averagePriceInCents),
     current: formatCentsToBrl(a.currentPriceInCents),
+    priceSource: a.priceSource,
+    priceSourceProvider: a.priceSourceProvider,
+    priceUpdatedAt: a.priceUpdatedAt,
     total,
     portfolioPercent,
     profitCents,
@@ -1539,10 +1546,33 @@ function handleSelectClassFilter(clsKey: string) {
                     {{ asset.institution }}
                   </span>
                 </div>
-                <div class="text-[11px] text-[#71717A]">
-                  {{ asset.qty }} cotas • PM:
-                  <strong class="text-[#A1A1AA] font-mono">{{ asset.pm }}</strong> • Atual:
-                  <strong class="text-white font-mono">{{ asset.current }}</strong>
+                <div class="text-[11px] text-[#71717A] flex flex-wrap items-center gap-1">
+                  <span>
+                    {{ asset.qty }} cotas • PM:
+                    <strong class="text-[#A1A1AA] font-mono">{{ asset.pm }}</strong> • Atual:
+                    <strong class="text-white font-mono">{{ asset.current }}</strong>
+                  </span>
+                  <span
+                    v-if="asset.rawAsset"
+                    data-testid="asset-price-source-badge"
+                    :title="
+                      asset.priceSource === 'api'
+                        ? `Cotação automática via ${asset.priceSourceProvider || 'API'}${asset.priceUpdatedAt ? ` (${formatQuoteUpdatedTime(asset.priceUpdatedAt)})` : ''}`
+                        : 'Cotação informada manualmente'
+                    "
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase leading-none border whitespace-nowrap"
+                    :class="
+                      asset.priceSource === 'api'
+                        ? 'bg-finance-pos/10 text-finance-pos border-finance-pos/25'
+                        : 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+                    "
+                  >
+                    <span
+                      class="w-1 h-1 rounded-full"
+                      :class="asset.priceSource === 'api' ? 'bg-finance-pos' : 'bg-amber-400'"
+                    />
+                    {{ asset.priceSource === 'api' ? 'API' : 'Manual' }}
+                  </span>
                 </div>
               </div>
 
@@ -1643,8 +1673,31 @@ function handleSelectClassFilter(clsKey: string) {
               {{ asset.institution }}
             </span>
           </div>
-          <div class="text-[11px] text-[#A1A1AA]">
-            {{ asset.qty }} cotas • PM: <strong class="font-mono text-white">{{ asset.pm }}</strong> • Atual: <strong class="font-mono text-white">{{ asset.current }}</strong>
+          <div class="text-[11px] text-[#A1A1AA] flex flex-wrap items-center gap-1">
+            <span>
+              {{ asset.qty }} cotas • PM: <strong class="font-mono text-white">{{ asset.pm }}</strong> • Atual: <strong class="font-mono text-white">{{ asset.current }}</strong>
+            </span>
+            <span
+              v-if="asset.rawAsset"
+              data-testid="asset-price-source-badge"
+              :title="
+                asset.priceSource === 'api'
+                  ? `Cotação automática via ${asset.priceSourceProvider || 'API'}${asset.priceUpdatedAt ? ` (${formatQuoteUpdatedTime(asset.priceUpdatedAt)})` : ''}`
+                  : 'Cotação informada manualmente'
+              "
+              class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase leading-none border whitespace-nowrap"
+              :class="
+                asset.priceSource === 'api'
+                  ? 'bg-finance-pos/10 text-finance-pos border-finance-pos/25'
+                  : 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+              "
+            >
+              <span
+                class="w-1 h-1 rounded-full"
+                :class="asset.priceSource === 'api' ? 'bg-finance-pos' : 'bg-amber-400'"
+              />
+              {{ asset.priceSource === 'api' ? 'API' : 'Manual' }}
+            </span>
           </div>
         </div>
 

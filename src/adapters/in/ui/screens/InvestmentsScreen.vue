@@ -17,6 +17,12 @@ import XpEvolutionTab from '../components/XpEvolutionTab.vue';
 import XpPortfolioTab from '../components/XpPortfolioTab.vue';
 import { db } from '@/adapters/out/storage/dexie-db';
 import { cloudSyncService } from '@/adapters/out/storage/cloud-sync.service';
+import {
+  syncPortfolioMarketQuotes,
+  isRefreshingQuotes,
+  lastQuotesSyncAt,
+  formatQuoteUpdatedTime,
+} from '@/shared/utils/market-quotes';
 
 export type InvestSubTab = 'custody' | 'evolution' | 'rebalance';
 
@@ -188,6 +194,35 @@ function handleOpenEditAsset(asset: Asset) {
   isAddModalOpen.value = true;
 }
 
+const quotesFeedbackMessage = ref<string | null>(null);
+
+async function handleRefreshQuotes() {
+  if (isRefreshingQuotes.value || props.assets.length === 0) return;
+  quotesFeedbackMessage.value = null;
+
+  const result = await syncPortfolioMarketQuotes(
+    props.assets,
+    {
+      updateLocalAsset: (id, changes) => db.assets.update(id, changes),
+      upsertCloudAsset: (asset) => cloudSyncService.upsertAsset(asset),
+    },
+    { force: true }
+  );
+
+  if (result.updatedCount > 0) {
+    emit('refreshData');
+    quotesFeedbackMessage.value = `${result.updatedCount} ${
+      result.updatedCount === 1 ? 'cotação atualizada' : 'cotações atualizadas'
+    } via API${result.skippedManualCount > 0 ? ` (${result.skippedManualCount} manual mantida)` : ''}.`;
+  } else if (result.failedTickers.length > 0) {
+    quotesFeedbackMessage.value = `Não foi possível atualizar: ${result.failedTickers.join(', ')}.`;
+  } else if (result.skippedManualCount > 0) {
+    quotesFeedbackMessage.value = 'Todos os ativos cotáveis estão em modo Manual.';
+  } else {
+    quotesFeedbackMessage.value = 'Nenhum ativo com ticker automático para atualizar.';
+  }
+}
+
 async function handleDeleteAsset(asset: Asset) {
   if (confirm(`Excluir o ativo "${asset.tickerOrName}" da carteira?`)) {
     await db.assets.delete(asset.id);
@@ -214,6 +249,16 @@ async function handleDeleteAsset(asset: Asset) {
         </div>
         <p class="text-xs text-[#71717A]">
           Custódia detalhada por ativos, corretoras e evolução patrimonial
+          <template v-if="lastQuotesSyncAt">
+            • Cotações: {{ formatQuoteUpdatedTime(lastQuotesSyncAt) }}
+          </template>
+        </p>
+        <p
+          v-if="quotesFeedbackMessage"
+          data-testid="quotes-refresh-feedback"
+          class="text-[11px] text-finance-invest font-medium"
+        >
+          {{ quotesFeedbackMessage }}
         </p>
       </div>
 
@@ -226,6 +271,21 @@ async function handleDeleteAsset(asset: Asset) {
         >
           <span class="text-base leading-none font-black">+</span>
           <span>Adicionar Ativo</span>
+        </button>
+        <button
+          type="button"
+          data-testid="btn-refresh-quotes"
+          :disabled="isRefreshingQuotes || assets.length === 0"
+          title="Atualizar Cotações via API"
+          aria-label="Atualizar Cotações via API"
+          class="w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-2xl bg-surface hover:bg-surface-hover border border-border-subtle hover:border-finance-pos/50 text-white flex items-center justify-center transition shrink-0 cursor-pointer disabled:opacity-40"
+          @click="handleRefreshQuotes"
+        >
+          <AppIcon
+            name="refresh"
+            size="18"
+            :class="isRefreshingQuotes ? 'text-finance-pos animate-spin' : 'text-finance-pos'"
+          />
         </button>
         <button
           type="button"

@@ -2,8 +2,15 @@
 import { ref, watch, computed } from 'vue';
 import { db } from '@/adapters/out/storage/dexie-db';
 import { cloudSyncService } from '@/adapters/out/storage/cloud-sync.service';
-import { Asset } from '@/core/domain/asset.entity';
-import { parseBrlToCents, formatCentsToBrl } from '@/shared/utils/currency';
+import { Asset, type AssetPriceSource } from '@/core/domain/asset.entity';
+import { parseBrlToCents, formatCentsToDecimal } from '@/shared/utils/currency';
+import {
+  fetchSingleAssetQuote,
+  isAssetQuotable,
+  saveAssetPriceMeta,
+  formatQuoteUpdatedTime,
+} from '@/shared/utils/market-quotes';
+import AppIcon from '@/shared/components/icons/AppIcon.vue';
 
 export interface AddAssetModalProps {
   isOpen: boolean;
@@ -35,23 +42,35 @@ const quantityStr = ref('100');
 const priceStr = ref('');
 const currentPriceStr = ref('');
 const targetPercentStr = ref('25');
+const priceSource = ref<AssetPriceSource>('manual');
+const priceSourceProvider = ref<string | undefined>(undefined);
+const priceUpdatedAt = ref<string | undefined>(undefined);
+const isFetchingQuote = ref(false);
+const quoteFeedback = ref<string | null>(null);
 const errorMessage = ref<string | null>(null);
 
 const isEditMode = computed(() => Boolean(props.assetToEdit));
+const canFetchApiQuote = computed(() => isAssetQuotable(tickerOrName.value, assetClass.value));
+const formattedUpdatedAgo = computed(() => formatQuoteUpdatedTime(priceUpdatedAt.value));
 
 watch(
   () => [props.isOpen, props.assetToEdit],
   ([open]) => {
     if (open) {
       errorMessage.value = null;
+      quoteFeedback.value = null;
+      isFetchingQuote.value = false;
       if (props.assetToEdit) {
         tickerOrName.value = props.assetToEdit.tickerOrName;
         assetClass.value = props.assetToEdit.assetClass;
         institution.value = props.assetToEdit.institution;
         quantityStr.value = String(props.assetToEdit.totalQuantity);
-        priceStr.value = formatCentsToBrl(props.assetToEdit.averagePriceInCents).replace('R$', '').trim();
-        currentPriceStr.value = formatCentsToBrl(props.assetToEdit.currentPriceInCents).replace('R$', '').trim();
+        priceStr.value = formatCentsToDecimal(props.assetToEdit.averagePriceInCents);
+        currentPriceStr.value = formatCentsToDecimal(props.assetToEdit.currentPriceInCents);
         targetPercentStr.value = String(props.assetToEdit.targetPercent);
+        priceSource.value = props.assetToEdit.priceSource === 'api' ? 'api' : 'manual';
+        priceSourceProvider.value = props.assetToEdit.priceSourceProvider;
+        priceUpdatedAt.value = props.assetToEdit.priceUpdatedAt;
       } else {
         tickerOrName.value = '';
         assetClass.value = 'acoes_br';
@@ -60,11 +79,46 @@ watch(
         priceStr.value = '';
         currentPriceStr.value = '';
         targetPercentStr.value = '25';
+        priceSource.value = 'manual';
+        priceSourceProvider.value = undefined;
+        priceUpdatedAt.value = undefined;
       }
     }
   },
   { immediate: true }
 );
+
+function handleCurrentPriceManualInput() {
+  priceSource.value = 'manual';
+  priceSourceProvider.value = undefined;
+  priceUpdatedAt.value = new Date().toISOString();
+  quoteFeedback.value = null;
+}
+
+async function handleFetchQuoteFromApi() {
+  if (!canFetchApiQuote.value || isFetchingQuote.value) return;
+
+  isFetchingQuote.value = true;
+  quoteFeedback.value = null;
+
+  try {
+    const quote = await fetchSingleAssetQuote(tickerOrName.value, assetClass.value, { force: true });
+    if (quote && quote.priceInCents > 0) {
+      currentPriceStr.value = formatCentsToDecimal(quote.priceInCents);
+      priceSource.value = 'api';
+      priceSourceProvider.value = quote.provider;
+      priceUpdatedAt.value = quote.updatedAt;
+      quoteFeedback.value = null;
+    } else {
+      quoteFeedback.value =
+        'Não foi possível obter a cotação automática para este ticker. Você pode informar o valor manualmente.';
+    }
+  } catch {
+    quoteFeedback.value = 'Erro ao consultar a API de cotações. Tente novamente ou informe manualmente.';
+  } finally {
+    isFetchingQuote.value = false;
+  }
+}
 
 function handleClose() {
   emit('close');
@@ -101,6 +155,11 @@ async function handleSubmit() {
     const now = new Date().toISOString();
 
     if (props.assetToEdit) {
+      const resolvedSource: AssetPriceSource =
+        canFetchApiQuote.value && priceSource.value === 'api' ? 'api' : 'manual';
+      const resolvedProvider = resolvedSource === 'api' ? priceSourceProvider.value : undefined;
+      const resolvedUpdatedAt = priceUpdatedAt.value || now;
+
       const updatedAsset: Asset = {
         ...props.assetToEdit,
         tickerOrName: ticker,
@@ -109,6 +168,9 @@ async function handleSubmit() {
         totalQuantity: qty,
         averagePriceInCents: priceInCents,
         currentPriceInCents: currentPriceInCents > 0 ? currentPriceInCents : priceInCents,
+        priceSource: resolvedSource,
+        priceSourceProvider: resolvedProvider,
+        priceUpdatedAt: resolvedUpdatedAt,
         targetPercent,
         updatedAt: now,
       };
@@ -120,8 +182,16 @@ async function handleSubmit() {
         totalQuantity: updatedAsset.totalQuantity,
         averagePriceInCents: updatedAsset.averagePriceInCents,
         currentPriceInCents: updatedAsset.currentPriceInCents,
+        priceSource: updatedAsset.priceSource,
+        priceSourceProvider: updatedAsset.priceSourceProvider,
+        priceUpdatedAt: updatedAsset.priceUpdatedAt,
         targetPercent: updatedAsset.targetPercent,
         updatedAt: now,
+      });
+      saveAssetPriceMeta(updatedAsset.id, {
+        priceSource: resolvedSource,
+        priceSourceProvider: resolvedProvider,
+        priceUpdatedAt: resolvedUpdatedAt,
       });
       await cloudSyncService.upsertAsset(updatedAsset);
     } else {
@@ -321,17 +391,81 @@ async function handleSubmit() {
               </div>
             </div>
 
-            <div v-if="isEditMode">
-              <label class="block text-xs font-semibold text-finance-neutral mb-1">
-                Cotação / Preço Atual (R$)
-              </label>
-              <input
-                v-model="currentPriceStr"
-                type="text"
-                data-testid="input-asset-current-price"
-                placeholder="Ex: 38,20"
-                class="w-full bg-background border border-border-subtle focus:border-accent-yellow rounded-lg px-3 py-2 text-xs text-white font-mono outline-none transition"
-              />
+            <div v-if="isEditMode" class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <label class="text-xs font-semibold text-finance-neutral">
+                  Cotação / Preço Atual (R$)
+                </label>
+                <span
+                  data-testid="badge-price-source"
+                  class="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border whitespace-nowrap"
+                  :class="
+                    priceSource === 'api' && canFetchApiQuote
+                      ? 'bg-finance-pos/10 text-finance-pos border-finance-pos/30'
+                      : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                  "
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full"
+                    :class="
+                      priceSource === 'api' && canFetchApiQuote ? 'bg-finance-pos' : 'bg-amber-400'
+                    "
+                  />
+                  {{
+                    priceSource === 'api' && canFetchApiQuote
+                      ? `Automático (API${priceSourceProvider ? ` • ${priceSourceProvider}` : ''})`
+                      : 'Manual'
+                  }}
+                </span>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input
+                  v-model="currentPriceStr"
+                  type="text"
+                  data-testid="input-asset-current-price"
+                  placeholder="Ex: 38,20"
+                  class="flex-1 min-w-0 bg-background border border-border-subtle focus:border-accent-yellow rounded-lg px-3 py-2 text-xs text-white font-mono outline-none transition"
+                  @input="handleCurrentPriceManualInput"
+                />
+                <button
+                  v-if="canFetchApiQuote"
+                  type="button"
+                  data-testid="btn-fetch-asset-quote"
+                  :disabled="isFetchingQuote"
+                  class="px-3 py-2 rounded-lg bg-surface-hover hover:bg-[#2E2E36] border border-border-subtle hover:border-finance-invest/50 text-finance-invest text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap transition disabled:opacity-50 cursor-pointer shrink-0"
+                  @click="handleFetchQuoteFromApi"
+                >
+                  <AppIcon
+                    name="refresh"
+                    size="13"
+                    :class="isFetchingQuote ? 'animate-spin' : ''"
+                  />
+                  <span>{{
+                    isFetchingQuote
+                      ? 'Buscando...'
+                      : priceSource === 'api'
+                        ? 'Atualizar'
+                        : 'Usar API'
+                  }}</span>
+                </button>
+              </div>
+
+              <p v-if="quoteFeedback" class="text-[11px] text-amber-400 leading-snug">
+                {{ quoteFeedback }}
+              </p>
+              <p
+                v-else-if="priceSource === 'api' && canFetchApiQuote"
+                class="text-[11px] text-[#71717A] leading-snug"
+              >
+                Cotação automática via {{ priceSourceProvider || 'API' }}<template v-if="formattedUpdatedAgo"> ({{ formattedUpdatedAgo }})</template>. Digitar um valor altera para Manual.
+              </p>
+              <p v-else-if="canFetchApiQuote" class="text-[11px] text-[#71717A] leading-snug">
+                Valor manual — não será sobrescrito pela API. Clique em <strong class="text-[#A1A1AA]">Usar API</strong> para atualizar automaticamente.
+              </p>
+              <p v-else class="text-[11px] text-[#71717A] leading-snug">
+                Esta classe de ativo utiliza atualização manual de cotação.
+              </p>
             </div>
 
             <div class="pt-2 border-t border-border-subtle flex items-center justify-end gap-2.5">

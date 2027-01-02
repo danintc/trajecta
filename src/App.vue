@@ -29,6 +29,10 @@ import {
   usdRateSource,
   fetchLiveUsdExchangeRate,
 } from '@/shared/utils/currency';
+import {
+  syncPortfolioMarketQuotes,
+  hydrateAssetWithPriceMeta,
+} from '@/shared/utils/market-quotes';
 
 export type ActiveTab = 'home' | 'timeline' | 'invest' | 'career' | 'phase-simulator';
 
@@ -186,9 +190,26 @@ async function loadDatabaseData() {
   }
 
   transactions.value = Array.from(uniqueTxMap.values());
-  assets.value = Array.from(uniqueAssetMap.values());
+  assets.value = Array.from(uniqueAssetMap.values()).map((a) => hydrateAssetWithPriceMeta(a));
   careerRecords.value = Array.from(uniqueCareerMap.values());
   snapshots.value = snaps;
+}
+
+async function refreshLiveAssetQuotes(force = false) {
+  if (import.meta.env?.MODE === 'test' || assets.value.length === 0) return;
+
+  const result = await syncPortfolioMarketQuotes(
+    assets.value,
+    {
+      updateLocalAsset: (id, changes) => db.assets.update(id, changes),
+      upsertCloudAsset: (asset) => cloudSyncService.upsertAsset(asset),
+    },
+    { force }
+  );
+
+  if (result.updatedCount > 0) {
+    await loadDatabaseData();
+  }
 }
 
 async function syncAndLoadWorkspace() {
@@ -234,6 +255,7 @@ async function syncAndLoadWorkspace() {
     }
 
     await loadDatabaseData();
+    void refreshLiveAssetQuotes(false);
   } finally {
     isSyncingCloud.value = false;
   }
@@ -251,6 +273,7 @@ function preventMultiTouchZoom(e: TouchEvent) {
 }
 
 let usdRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let quotesRefreshTimer: ReturnType<typeof setInterval> | null = null;
 
 onMounted(async () => {
   if (typeof document !== 'undefined') {
@@ -265,6 +288,10 @@ onMounted(async () => {
     void fetchLiveUsdExchangeRate({ force: true });
   }, 60_000);
 
+  quotesRefreshTimer = setInterval(() => {
+    void refreshLiveAssetQuotes(true);
+  }, 5 * 60_000);
+
   await initAuth();
   await syncAndLoadWorkspace();
 });
@@ -274,11 +301,21 @@ onUnmounted(() => {
     clearInterval(usdRefreshTimer);
     usdRefreshTimer = null;
   }
+  if (quotesRefreshTimer) {
+    clearInterval(quotesRefreshTimer);
+    quotesRefreshTimer = null;
+  }
   if (typeof document !== 'undefined') {
     document.removeEventListener('gesturestart', preventPinchZoom);
     document.removeEventListener('gesturechange', preventPinchZoom);
     document.removeEventListener('gestureend', preventPinchZoom);
     document.removeEventListener('touchmove', preventMultiTouchZoom);
+  }
+});
+
+watch(activeTab, (newTab) => {
+  if (newTab === 'invest') {
+    void refreshLiveAssetQuotes(false);
   }
 });
 

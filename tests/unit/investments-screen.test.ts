@@ -158,4 +158,36 @@ describe('InvestmentsScreen Component', () => {
     expect(wrapper.text()).toContain('Rentabilidade e evolução patrimonial');
     expect(wrapper.text()).toContain('Estatísticas no ano');
   });
+
+  it('deve exibir badge API ou Manual nos cards de ativos e o botão de atualizar cotações', async () => {
+    const assetsWithSource: Asset[] = [
+      {
+        ...mockAssets[0],
+        priceSource: 'manual',
+      },
+      {
+        ...mockAssets[1],
+        priceSource: 'api',
+        priceSourceProvider: 'Yahoo Finance',
+        priceUpdatedAt: '2027-01-02T02:00:00.000Z',
+      },
+    ];
+
+    const wrapper = mount(InvestmentsScreen, {
+      props: {
+        assets: assetsWithSource,
+        isPrivacyActive: false,
+      },
+    });
+
+    expect(wrapper.find('[data-testid="btn-refresh-quotes"]').exists()).toBe(true);
+
+    // Filtra para FIIs (modo Ativos) e verifica o badge API
+    const fiisBtn = wrapper.findAll('button').find((b) => b.text() === 'FIIs');
+    await fiisBtn!.trigger('click');
+
+    const badge = wrapper.find('[data-testid="asset-price-source-badge"]');
+    expect(badge.exists()).toBe(true);
+    expect(badge.text()).toContain('API');
+  });
 });

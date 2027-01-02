@@ -4,6 +4,7 @@ import { Transaction } from '@/core/domain/transaction.entity';
 import { Asset } from '@/core/domain/asset.entity';
 import { CareerRecord, CareerChangeReason } from '@/core/domain/career.entity';
 import { MonthlySnapshot } from '@/core/domain/snapshot.entity';
+import { hydrateAssetWithPriceMeta } from '@/shared/utils/market-quotes';
 
 interface SupabaseSnapshotRow {
   year_month: string;
@@ -155,7 +156,7 @@ function mapAssetToRow(asset: Asset, userId: string): SupabaseAssetRow {
 }
 
 function mapRowToAsset(row: SupabaseAssetRow): Asset {
-  return {
+  return hydrateAssetWithPriceMeta({
     id: row.id,
     tickerOrName: row.ticker_or_name,
     assetClass: row.asset_class,
@@ -166,7 +167,7 @@ function mapRowToAsset(row: SupabaseAssetRow): Asset {
     targetPercent: Number(row.target_percent),
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || new Date().toISOString(),
-  };
+  });
 }
 
 function mapCareerToRow(rec: CareerRecord, userId: string): SupabaseCareerRow {
